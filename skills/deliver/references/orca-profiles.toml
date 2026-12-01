@@ -1,4 +1,4 @@
-# Orca default role profiles. Set 2026-11-26; availability needs a live check.
+# Orca default role profiles. Verify model availability on launch.
 # A project or run role table replaces the matching default table whole.
 # Orca's worker-start has no per-role mode flag, so these tables hold no mode.
 # Yolo comes from Orca's agentDefaultArgs: antigravity launches with
@@ -11,15 +11,15 @@ effort = "high"
 
 [implementer]
 harness = "pi"
-model = "commandcode/deepseek/deepseek-v4.1-flash"
-effort = "high"
+model = "omniroute/deepseek-v4.1-flash on max effort"
+effort = "max"
 
 [reviewer]
 harness = "pi"
-model = "opencode/gemini-4-hydrogen"
-effort = "high"
+model = "omniroute/hy4-flash"
+effort = "max"
 
 [qa]
-harness = "antigravity"
-model = "gemini-4-hydrogen-medium"
-effort = "medium"
+harness = "pi"
+model = "omniroute/hy4-flash"
+effort = "max"

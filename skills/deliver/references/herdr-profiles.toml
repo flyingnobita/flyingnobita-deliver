@@ -1,8 +1,5 @@
 # Herdr default role profiles.
-# Planner, reviewer and QA run agy Gemini 4 Hydrogen with permission prompts
-# skipped; reviewer matches QA. Implementer runs Pi with CommandCode DeepSeek
-# Flash. Pi has no permission-mode flag, so it stays on native approvals, set
-# 2026-11-26.
+# Pi uses the OmniRoute combos and keeps its native approvals.
 # Herdr defaults are independent after initialization. Availability needs a live check.
 # Other harnesses: omp takes model/thinking/approval-mode (effort and mode are
 # native tokens); opencode binds an explicit native model/variant session, then
@@ -16,18 +13,18 @@ mode = "dangerously-skip-permissions"
 
 [implementer]
 harness = "pi"
-model = "commandcode/deepseek/deepseek-v4.1-flash"
-effort = "high"
+model = "omniroute/deepseek-v4.1-flash on max effort"
+effort = "max"
 mode = "default"
 
 [reviewer]
-harness = "agy"
-model = "gemini-4-hydrogen-medium"
-effort = "medium"
-mode = "dangerously-skip-permissions"
+harness = "pi"
+model = "omniroute/hy4-flash"
+effort = "max"
+mode = "default"
 
 [qa]
-harness = "agy"
-model = "gemini-4-hydrogen-medium"
-effort = "medium"
-mode = "dangerously-skip-permissions"
+harness = "pi"
+model = "omniroute/hy4-flash"
+effort = "max"
+mode = "default"
