@@ -20,11 +20,11 @@ mode = "default"
 [reviewer]
 harness = "pi"
 model = "omniroute/hy4-flash"
-effort = "max"
+effort = "high"
 mode = "default"
 
 [qa]
 harness = "pi"
 model = "omniroute/hy4-flash"
-effort = "max"
+effort = "high"
 mode = "default"

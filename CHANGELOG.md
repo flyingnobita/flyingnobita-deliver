@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-01, 2026 - 09:17 AM +08 - Set Hy4 Flash review and QA to high effort in Herdr and Orca to match the OmniRoute upstream limit.
+
 - Dec-01, 2026 - 08:06 AM +08 - Default Herdr and Orca implementation to Pi with OmniRoute DeepSeek V4.1 Flash and review and QA to Pi with OmniRoute Hy4 Flash, all at max effort.
 
 - Nov-28, 2026 - 09:06 PM +08 - Document two resume gotchas: a Claude Code orchestrator restarted in the same Herdr pane keeps a stale Herdr `agent_session`, so prove the pane by process ancestry before recording the session change; and a `followup` attempt needs its own `profile-bind` before `verify`.
