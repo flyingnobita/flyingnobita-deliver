@@ -162,12 +162,11 @@ defaults. Herdr uses the same Pi profiles and runs its planner through `agy`.
 | ----------- | ------------- | -------------------------------------------- | ------ |
 | Planner     | `antigravity` | `gemini-4-hydrogen-high`                      | `high` |
 | Implementer | `pi`          | `omniroute/deepseek-v4.1-flash on max effort` | `max`  |
-| Reviewer    | `pi`          | `omniroute/hy4-flash`                        | `max`  |
-| QA          | `pi`          | `omniroute/hy4-flash`                        | `max`  |
+| Reviewer    | `pi`          | `omniroute/hy4-flash`                        | `high` |
+| QA          | `pi`          | `omniroute/hy4-flash`                        | `high` |
 
-The Pi defaults require both OmniRoute models in Pi's model catalog. With Pi
-1.7.0 and OmniRoute 3.8.54, a Hy4 Flash request with `--thinking max` used
-`high`, the model's highest upstream effort.
+The Pi defaults require both OmniRoute models in Pi's model catalog.
+OmniRoute 3.8.54 supports up to `high` effort upstream for Hy4 Flash.
 
 ## Skills
 
@@ -284,12 +283,12 @@ effort = "max"
 [hosts.orca.roles.reviewer]
 harness = "pi"
 model = "omniroute/hy4-flash"
-effort = "max"
+effort = "high"
 
 [hosts.orca.roles.qa]
 harness = "pi"
 model = "omniroute/hy4-flash"
-effort = "max"
+effort = "high"
 ```
 
 `model` and `effort` are optional; leave them out to use Orca's defaults, but `effort` needs an explicit `model`. A role table you set replaces that role's [default](skills/deliver/references/orca-profiles.toml) whole.
