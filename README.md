@@ -155,14 +155,19 @@ Other harnesses may require additional integration work.
 - **Reviewer:** reviews the branch against the repo's standards and the spec.
 - **QA:** tests the change in a live environment, when you ask for it.
 
-Each role except the orchestrator gets its own profile. For example:
+Each role except the orchestrator gets its own profile. These are the Orca
+defaults. Herdr uses the same Pi profiles and runs its planner through `agy`.
 
-| Role        | Harness       | Model                                      | Effort   |
-| ----------- | ------------- | ------------------------------------------ | -------- |
-| Planner     | `antigravity` | `gemini-4-hydrogen-high`                   | `high`   |
-| Implementer | `pi`          | `commandcode/deepseek/deepseek-v4.1-flash` | `high`   |
-| Reviewer    | `pi`          | `opencode/gemini-4-hydrogen`               | `high`   |
-| QA          | `antigravity` | `gemini-4-hydrogen-medium`                 | `medium` |
+| Role        | Harness       | Model                                        | Effort |
+| ----------- | ------------- | -------------------------------------------- | ------ |
+| Planner     | `antigravity` | `gemini-4-hydrogen-high`                      | `high` |
+| Implementer | `pi`          | `omniroute/deepseek-v4.1-flash on max effort` | `max`  |
+| Reviewer    | `pi`          | `omniroute/hy4-flash`                        | `max`  |
+| QA          | `pi`          | `omniroute/hy4-flash`                        | `max`  |
+
+The Pi defaults require both OmniRoute models in Pi's model catalog. With Pi
+1.7.0 and OmniRoute 3.8.54, a Hy4 Flash request with `--thinking max` used
+`high`, the model's highest upstream effort.
 
 ## Skills
 
@@ -273,18 +278,18 @@ effort = "high"
 
 [hosts.orca.roles.implementer]
 harness = "pi"
-model = "commandcode/deepseek/deepseek-v4.1-flash"
-effort = "high"
+model = "omniroute/deepseek-v4.1-flash on max effort"
+effort = "max"
 
 [hosts.orca.roles.reviewer]
 harness = "pi"
-model = "opencode/gemini-4-hydrogen"
-effort = "high"
+model = "omniroute/hy4-flash"
+effort = "max"
 
 [hosts.orca.roles.qa]
-harness = "antigravity"
-model = "gemini-4-hydrogen-medium"
-effort = "medium"
+harness = "pi"
+model = "omniroute/hy4-flash"
+effort = "max"
 ```
 
 `model` and `effort` are optional; leave them out to use Orca's defaults, but `effort` needs an explicit `model`. A role table you set replaces that role's [default](skills/deliver/references/orca-profiles.toml) whole.
