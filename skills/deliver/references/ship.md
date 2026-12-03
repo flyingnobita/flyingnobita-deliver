@@ -30,6 +30,12 @@ Follow repository commit rules and explicit authority. A delivery run commits
 only owned changes to the work branch; pushing, PR opening, and merging require
 explicit repository consent or session approval.
 
+Close tracker records (ticket status, resolution notes) on the work branch
+before the final acceptance review, so the reviewer and QA seals cover the tree
+that ships; a tracker commit after the seals forces another review and QA.
+Record `approved.landing_ref` (the destination ref, such as `refs/heads/main`)
+before deleting the work branch, or the `complete` checkpoint refuses.
+
 1. The work is already committed: rules and docs after the plan stop, the implementation and review fixes by the implementer role. Commit any remaining owned change following repository commit rules (or a configured custom commit skill), which reads the repo's message style and changelog rules. Reference the issue in a footer when one exists (`Fixes #N`).
 2. Write the PR title and body with `pr` (or `mattpocock-pr`). Where the repo has a PR template, fill the template and fold the summary and evidence into it. Include the mention-in-PR review findings and any alternative the user asked to offer.
 

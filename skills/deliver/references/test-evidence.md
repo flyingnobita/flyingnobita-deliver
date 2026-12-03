@@ -61,8 +61,18 @@ tests are not new/changed tests, but their removal still needs review.
 
 ## Independent verification receipts
 
-The orchestrator runs the tests independently and saves JSON receipts outside
-the worker checkout, normally in the private run directory. Each receipt has:
+The orchestrator produces each receipt with the runtime's `receipt` command
+(`task`, `attempt`, `group`, `phase`, `command` argv, optional `timeout_s`):
+the runtime checks out the phase's subject commit in a temporary worktree,
+copies in the group's cited tests for the `before` phase, runs the command
+there, and writes the receipt from the exit status it observed into the
+private run directory. A run created with `receipt_contract` 1 accepts only
+receipts that command recorded; never write a receipt by hand, because its
+exit status is a claim nobody observed. The runtime refuses a behavioral or
+bootstrap group that passes on the base, and any group that fails at the tip.
+It cannot tell an assertion failure from another error, so read the command's
+output and reject a red caused by an import error or a missing fixture. Each
+receipt has:
 
 ```json
 {
@@ -88,7 +98,8 @@ filtered form the build brief names; a command that runs the whole file or
 several tests does not establish that group's red. Keep commands free of
 credentials and retain logs separately.
 
-Pass their absolute paths and content hashes to `verify`:
+The command records each receipt's `path` and `sha256` under the attempt's
+`runtime_receipts`. Pass them to `verify`:
 
 ```json
 {

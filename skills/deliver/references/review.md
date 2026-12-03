@@ -21,6 +21,9 @@ is findings plus evidence; worker completion is not a clean-review verdict.
    timeout is not proof the worker exited. Apply the guide's lifecycle and
    output-preservation rules to nested workers too, and record every attempt
    and cleanup result, including failures, in the review artifact.
+   A claim that something renders, compiles, parses or starts names the
+   command the reviewer ran to observe it, run on the unmodified source; a
+   claim with no such command is unverified and stays out of the verdict.
 2. Read its evidence and classify findings:
    - **Must-fix:** a documented standard violation or missing, unrequested or
      wrong spec behavior.
