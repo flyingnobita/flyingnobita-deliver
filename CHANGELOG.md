@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-03, 2026 - 08:40 PM +08 - Make the runtime produce test receipts itself with a new `receipt` command, so `verify` on new runs accepts only exit statuses it observed; refuse acceptance checks whose command is not an argv list at `verify` rather than at ship; and refuse a malformed checkpoint host with a message instead of a traceback.
+
 - Dec-01, 2026 - 09:17 AM +08 - Set Hy4 Flash review and QA to high effort in Herdr and Orca to match the OmniRoute upstream limit.
 
 - Dec-01, 2026 - 08:06 AM +08 - Default Herdr and Orca implementation to Pi with OmniRoute DeepSeek V4.1 Flash and review and QA to Pi with OmniRoute Hy4 Flash, all at max effort.

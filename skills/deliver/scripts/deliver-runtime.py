@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -391,7 +392,7 @@ def create(data):
               'host': data['host'], 'approved': data.get('approved', {}), 'profiles': data['profiles'],
               'tasks': {}, 'evidence': [], 'concurrency': limit, 'purpose': purpose,
               'settled_bound_s': bound, 'gate_contract': GATE_CONTRACT,
-              'test_contract': 1, 'profile_contract': 1}
+              'test_contract': 1, 'profile_contract': 1, 'receipt_contract': 1}
     if data['host']['host'] == 'orca':
         contract = data.get('orca_contract', 2)
         require(type(contract) is int and contract in (1, 2), 'unsupported Orca contract')
@@ -676,6 +677,11 @@ def test_results(record, task, attempt, report, data):
             content = path.read_bytes()
             require(reference.get('sha256') == hashlib.sha256(content).hexdigest(),
                     'independent receipt hash mismatch')
+            if record.get('receipt_contract') == 1:
+                # A hand-written receipt can claim an exit status nobody observed.
+                require(any(entry.get('sha256') == reference['sha256'] and entry.get('group') == group['id']
+                            and entry.get('phase') == phase for entry in attempt.get('runtime_receipts', [])),
+                        'receipt was not produced by the runtime receipt command for this group and phase')
             receipt = json.loads(content)
             require(isinstance(receipt, dict), 'independent receipt must be an object')
             expected = {'run_id': record['run_id'], 'task': data['task'], 'attempt': attempt['id'],
@@ -695,6 +701,84 @@ def test_results(record, task, attempt, report, data):
                     'receipt is not the required assertion failure, bootstrap absence or pass')
             proof.append({'group': group['id'], **reference, 'receipt': receipt})
     return proof
+
+
+FAILURE_CLASSES = {'behavioral': 'assertion-failure', 'bootstrap': 'bootstrap-absence'}
+
+
+def record_receipt(record, task, attempt, data, directory):
+    """Run one test-group command at its phase commit and write the receipt itself.
+
+    The returncode comes from this process, so a receipt can never claim an
+    exit status that was not observed. Before-phase runs check out the subject
+    commit with the cited test files from the test commit; after-phase runs the
+    reported (or landed) commit.
+    """
+    require(attempt['status'] == 'reported', 'matching report required')
+    report = sealed_report(attempt)
+    groups = {group['id']: group for group in report.get('test_evidence') or []}
+    group = groups.get(data.get('group'))
+    require(group is not None, 'receipt group must be one of the report\'s test groups')
+    phase = data.get('phase')
+    require(phase in ('before', 'after'), 'receipt phase must be before or after')
+    command = data.get('command')
+    require(isinstance(command, list) and command and all(isinstance(arg, str) and arg for arg in command),
+            'receipt command argv required')
+    timeout = data.get('timeout_s', 900)
+    require(type(timeout) is int and 1 <= timeout <= 3600, 'receipt timeout must be 1-3600 seconds')
+    subject = group['subject_commit'] if phase == 'before' else attempt.get('rebased', {}).get(
+        'commit', report['commit'])
+    scratch = Path(tempfile.mkdtemp(prefix='deliver-receipt-'))
+    checkout = scratch / 'checkout'
+    try:
+        git(record['repo'], 'worktree', 'add', '-q', '--detach', str(checkout), subject)
+        try:
+            if phase == 'before':
+                for test in group['tests']:
+                    blob = subprocess.check_output(['git', '-C', record['repo'], 'cat-file', 'blob',
+                                                    group['test_commit'] + ':' + test['path']])
+                    target = checkout / test['path']
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(blob)
+            try:
+                result = subprocess.run(command, cwd=checkout, capture_output=True, timeout=timeout,
+                                        env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+                rc, output = result.returncode, result.stdout + result.stderr
+            except subprocess.TimeoutExpired:
+                raise ValueError('receipt command timed out') from None
+            except FileNotFoundError:
+                raise ValueError('receipt command not found') from None
+        finally:
+            subprocess.run(['git', '-C', record['repo'], 'worktree', 'remove', '--force', str(checkout)],
+                           capture_output=True)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    if rc == 0:
+        require(not (phase == 'before' and group['kind'] in FAILURE_CLASSES),
+                f'the command passed on the base; a {group["kind"]} group must fail there')
+        classification = 'passed'
+    else:
+        require(rc > 0, 'receipt command was killed by a signal')
+        classification = FAILURE_CLASSES.get(group['kind'])
+        require(classification is not None and phase == 'before',
+                f'the command failed with exit {rc}; a {group["kind"]} group must pass in this phase')
+    receipt = {'run_id': record['run_id'], 'task': data['task'], 'attempt': attempt['id'],
+               'phase': phase, 'subject_commit': subject, 'test_commit': group['test_commit'],
+               'tests': group['tests'], 'command': command, 'returncode': rc,
+               'classification': classification, 'producer': 'deliver-runtime receipt',
+               'output_sha256': hashlib.sha256(output).hexdigest(), 'at': observed_at()}
+    receipts = directory / 'receipts'
+    receipts.mkdir(mode=0o700, exist_ok=True)
+    path = receipts / f'{data["task"]}-{attempt["id"]}-{group["id"]}-{phase}.json'
+    require(not path.exists(), 'receipt already recorded for this group and phase')
+    content = json.dumps(receipt, indent=1).encode()
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, 'wb') as handle:
+        handle.write(content)
+    attempt.setdefault('runtime_receipts', []).append(
+        {'group': group['id'], 'phase': phase, 'path': str(path),
+         'sha256': hashlib.sha256(content).hexdigest(), 'returncode': rc,
+         'classification': classification})
 
 
 def settled_age(record, attempt):
@@ -1333,6 +1417,8 @@ def update_task(command, data, record, directory):
         require(patch_ids(record['repo'], onto, head) == patch_ids(record['repo'], attempt['base'], report['commit']),
                 'patches differ from the reported commits; return the conflict to the worker')
         attempt['rebased'] = {'onto': onto, 'commit': head, 'evidence': data['evidence'], 'at': observed_at()}
+    elif command == 'receipt':
+        record_receipt(record, task, attempt, data, directory)
     elif command == 'verify':
         require(attempt['status'] == 'reported', 'matching report required')
         report = sealed_report(attempt)
@@ -1355,10 +1441,12 @@ def update_task(command, data, record, directory):
         if purpose == 'acceptance' and gate_contract(record) >= GATE_CONTRACT:
             # An acceptance seal must carry its own successful independent checks for this commit.
             require(isinstance(checks, list) and checks and all(
-                isinstance(check, dict) and check.get('command') and check.get('exit_code') == 0
+                isinstance(check, dict) and isinstance(check.get('command'), list) and check['command']
+                and all(isinstance(arg, str) and arg for arg in check['command'])
+                and check.get('exit_code') == 0
                 and check.get('commit') == data['commit'] for check in checks),
                 'an acceptance seal needs successful independent checks: a list of '
-                '{command, exit_code: 0, commit} for this commit')
+                '{command: [argv strings], exit_code: 0, commit} for this commit')
             require(not git(attempt['resource']['worktree'], 'status', '--porcelain',
                             '--untracked-files=all'),
                     'uncommitted work; seal the reviewed commit, not a dirty checkout')
@@ -1557,7 +1645,9 @@ def run_command(command, data):
                                        'approved': approved, 'user_approval': data['evidence']})
             record['approved'] = approved
         elif command == 'checkpoint':
-            host = data['host']
+            host = data.get('host')
+            require(isinstance(host, dict),
+                    'checkpoint host must be an object: {host, session, pane}')
             change = data.get('session_change') or {}
             moved = host.get('session') != record['host']['session']
             require(host.get('host') == record['host']['host'] and host.get('session') and

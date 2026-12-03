@@ -899,6 +899,13 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(actual[0]['profile_proof'], old['profile_proof'])
             self.assertEqual(actual[1]['profile_proof']['worker_session'], 'replacement-worker')
 
+    def runtime_receipt(self, payload, phase, command, ok=True):
+        record = self.call('receipt', {**payload, 'group': 'feature', 'phase': phase, 'command': command}, ok=ok)
+        if not ok:
+            return record
+        entry = record['tasks']['build']['attempts'][-1]['runtime_receipts'][-1]
+        return {'path': entry['path'], 'sha256': entry['sha256']}
+
     def provenance_receipt(self, root, payload, report, phase, classification, returncode):
         group = report['test_evidence'][0]
         receipt = {key: payload[key] for key in ('run_id', 'task', 'attempt')}
@@ -1124,9 +1131,34 @@ class RuntimeTests(unittest.TestCase):
             bad = {**before, 'sha256': hashlib.sha256(before_path.read_bytes()).hexdigest()}
             self.call('verify', {**verify, 'test_results': [{'id': 'feature', 'before': bad, 'after': after}]}, ok=False)
             before_path.write_bytes(original)
+            # A well-formed receipt the runtime did not produce claims an exit status nobody observed.
+            self.assertIn('runtime receipt command', self.call('verify', {**verify, 'test_results': results}, ok=False))
             self.assertFalse(self.call('show', payload)['tasks']['build']['verified'])
+            exists = ['sh', '-c', 'test -f feature.py']
+            results = [{'id': 'feature', 'before': self.runtime_receipt(payload, 'before', exists),
+                        'after': self.runtime_receipt(payload, 'after', exists)}]
             self.call('verify', {**verify, 'test_results': results})
             self.assertTrue(self.call('show', payload)['tasks']['build']['verified'])
+
+    def test_receipt_command_records_the_exit_status_it_observed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload, report = self.provenance_fixture(root)
+            self.call('report', {**payload, 'report': report})
+            # The cited test file is copied in for the before phase, so the base run sees it.
+            self.runtime_receipt(payload, 'before', ['sh', '-c', 'test -f test_feature.py || exit 7; test -f feature.py'])
+            entry = self.call('show', payload)['tasks']['build']['attempts'][-1]['runtime_receipts'][-1]
+            self.assertEqual((entry['returncode'], entry['classification']), (1, 'assertion-failure'))
+            receipt = json.loads(Path(entry['path']).read_text())
+            self.assertEqual(receipt['subject_commit'], report['test_evidence'][0]['subject_commit'])
+            self.assertEqual(receipt['producer'], 'deliver-runtime receipt')
+            # A behavioral group that passes on the base, or fails at the tip, gets no receipt.
+            self.assertIn('must pass', self.runtime_receipt(payload, 'after', ['false'], ok=False))
+            self.runtime_receipt(payload, 'before', ['true'], ok=False)
+            self.runtime_receipt(payload, 'after', ['true'])
+            self.call('receipt', {**payload, 'group': 'missing', 'phase': 'after', 'command': ['true']}, ok=False)
+            self.call('receipt', {**payload, 'group': 'feature', 'phase': 'after', 'command': 'true'}, ok=False)
+            self.assertEqual(self.git(root / 'repo', 'worktree', 'list').count('\n'), 1)
 
     def test_guards_and_bootstrap_absence_are_explicit_exceptions(self):
         for kind, classification, rc in [('guard', 'passed', 0), ('bootstrap', 'bootstrap-absence', 1)]:
@@ -1134,8 +1166,9 @@ class RuntimeTests(unittest.TestCase):
                 root = Path(directory)
                 payload, report = self.provenance_fixture(root, kind)
                 self.call('report', {**payload, 'report': report})
-                before = self.provenance_receipt(root, payload, report, 'before', classification, rc)
-                after = self.provenance_receipt(root, payload, report, 'after', 'passed', 0)
+                before = self.runtime_receipt(payload, 'before', ['true'] if kind == 'guard'
+                                              else ['sh', '-c', 'test -f feature.py'])
+                after = self.runtime_receipt(payload, 'after', ['true'])
                 self.call('verify', {**payload, 'commit': report['commit'], 'host': 'fixture', 'evidence': 'checked',
                                      'test_results': [{'id': 'feature', 'before': before, 'after': after}]})
 
@@ -1459,6 +1492,10 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(record['host']['pane'], 'w3:p1')
             self.assertEqual(record['stage'], 'review')
             self.call('checkpoint', {**data, 'host': {**data['host'], 'session': 'another'}}, ok=False)
+            # A bare host name is a malformed request: a named refusal, not a traceback.
+            refusal = self.call('checkpoint', {**data, 'host': 'herdr'}, ok=False)
+            self.assertIn('checkpoint host must be an object', refusal)
+            self.assertNotIn('Traceback', refusal)
 
     def stage_task(self, root, repo, run, task, pane, purpose=None, role='implementer'):
         """Register and dispatch one task in its own worktree; returns the task/attempt payload."""
@@ -1604,6 +1641,11 @@ class RuntimeTests(unittest.TestCase):
                            [{'command': ['fixture'], 'exit_code': 0, 'commit': 'other'}],
                            []):
                 self.call('verify', {**verify, 'evidence': checks}, ok=False)
+            # A shell string looks like a check but is no argv; it must fail here, not later at ship.
+            for command in ('python3 -B tests/test-deliver-runtime.py', [], ['python3', ''], [3]):
+                self.assertIn('argv strings', self.call(
+                    'verify', {**verify, 'evidence': [{'command': command, 'exit_code': 0,
+                                                       'commit': commit}]}, ok=False))
             checks = [{'command': ['python3', 'tests/test-deliver-runtime.py'], 'exit_code': 0,
                        'commit': commit}]
             # The sealed commit is what the reviewer checked, so a dirty checkout cannot seal it.
