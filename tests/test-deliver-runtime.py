@@ -1485,13 +1485,20 @@ class RuntimeTests(unittest.TestCase):
             self.git(repo, 'worktree', 'add', '-q', '-b', branch, str(worktree), 'main')
             first = self.commit_work(worktree)
             self.git(repo, '-c', 'tag.gpgSign=false', 'tag', 'review-base', first)
+            # A hex-looking ref name passes the spelling check, so it must fail the identity check.
+            hexname = 'c0ffee01' if first.startswith('c0ffee00') else 'c0ffee00'
+            hextag = 'deadbeee' if first.startswith('deadbeef') else 'deadbeef'
+            self.git(repo, 'branch', hexname, first)
+            self.git(repo, '-c', 'tag.gpgSign=false', 'tag', hextag, first)
+            self.assertFalse(first.startswith(hexname))
+            self.assertFalse(first.startswith(hextag))
             resource = {'worktree': str(worktree), 'branch': branch, 'workspace': 'w3',
                         'pane': 'w3:p1', 'agent': 'agent-review', 'session': 'fixture'}
             review = {**run, 'task': 'review', 'resource': resource}
             self.assertIn('worker base differs from approved baseline',
                           self.call('attempt', review, ok=False))
             # A branch or tag naming the worktree HEAD would pass every time; only a commit ID opens it.
-            for value in (branch, 'review-base', 'main', 12345, 'missing-ref'):
+            for value in (hexname, hextag, branch, 'review-base', 'main', 12345, 'missing-ref'):
                 refusal = self.call('attempt', {**review, 'approved_base': value}, ok=False)
                 self.assertIn('approved_base', refusal)
                 self.assertNotIn('Traceback', refusal)

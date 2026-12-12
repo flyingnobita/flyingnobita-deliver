@@ -1186,6 +1186,9 @@ def update_task(command, data, record, directory):
                 resolved = git(record['repo'], 'rev-parse', '--verify', approved + '^{commit}')
             except subprocess.CalledProcessError:
                 raise ValueError(f'approved_base {approved} does not resolve to a commit') from None
+            # Git resolves a hex-looking ref name too, so the value must be a prefix of the commit ID.
+            require(resolved.lower().startswith(approved.lower()),
+                    'approved_base must be a commit ID, not a ref')
             require(commit == record['baseline'] or resolved == commit,
                     'worker base differs from approved baseline')
         else:
