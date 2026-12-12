@@ -13,8 +13,10 @@ evidence.
 ## Profiles and preflight
 
 Setup and standalone review use the purpose-specific authorization in
-[run-record.md](../references/run-record.md); normal delivery retains its
-brief/plan/seam approvals. Use role `smoke` for no-edit setup tasks.
+[run-record.md](../references/run-record.md); normal delivery records its
+`brief`, `plan` and `seams` approval from the user's brief confirmation at the
+grilling stop plus the orchestrator's check of the plan and seams against the
+code. Use role `smoke` for no-edit setup tasks.
 
 Load [herdr-profiles.toml](../references/herdr-profiles.toml) as `defaults` and
 read the project layer from `[hosts.herdr.roles.<role>]` tables in the project's
@@ -105,10 +107,10 @@ back to `~/.local/state/flyingnobita-deliver`. Keep state outside checkouts.
 | Command | Additional input and behavior |
 | --- | --- |
 | `create` | `repo`, `base`, `branch`, `host:{host,session,pane}`, `profiles`, optional `concurrency`, `purpose` and purpose-specific `approved` (omit before authorization). An existing branch must match the approved baseline; a new intended branch is recorded without creating it. Returns unique run ID and canonical repo/common Git directory. |
-| `approve` | Purpose-specific `approved` fields from run-record.md and `evidence` of the actual request/approval. Normal delivery uses `{brief,plan,seams}` after the plan stop; never invent approval to start the planner. |
+| `approve` | Purpose-specific `approved` fields from run-record.md and `evidence` of the actual request/approval. Normal delivery uses `{brief,plan,seams}` after the orchestrator checks the plan and seams against the code and confirmed brief, with evidence citing the user's brief confirmation and that check; never invent approval to start the planner. |
 | `show` | Read persisted decisions, tasks, attempts, reports and evidence. |
 | `checkpoint` | `stage`, revalidated `host:{host,session,pane}`, `evidence`, optional `acknowledgement` reason. Refuses while a settled attempt is older than the run's `settled_bound_s`; `ship`/`complete` also run the gates in [run-record.md](../references/run-record.md#stage-gates). Record a checkpoint at every stage transition: grilling, plan, build, review, ship, report, with the revalidated host and the stage evidence, so the run record shows the stage at every transition and ends on the final stage rather than `setup`. Records stage and replacement orchestrator while retaining old evidence. A host change is rejected. A session change, such as a restarted orchestrator, needs `session_change:{caller_evidence,user_confirmation}`: Herdr's caller check proving the new session and the user's confirmation. Existing attempts keep working; new attempts must use the new session. Never create a new run only because the session changed. |
-| `task` | Unique `task`, optional `role` (default implementer), `purpose` (`preparation`, `findings`, `implementation` or `acceptance`, default `implementation`), `dependencies` naming already registered tasks. Register the final review as `purpose: acceptance` with role `reviewer`, and QA when it runs as `purpose: acceptance` with role `qa`; neither substitutes for the other. Normal delivery planners can run before plan approval; other roles follow the purpose-specific authorization in run-record.md. |
+| `task` | Unique `task`, optional `role` (default implementer), `purpose` (`preparation`, `findings`, `implementation` or `acceptance`, default `implementation`), `dependencies` naming already registered tasks. Register the final review as `purpose: acceptance` with role `reviewer`, and QA when it runs as `purpose: acceptance` with role `qa`; neither substitutes for the other. Normal delivery planners can run before `approve` records `{brief,plan,seams}`; other roles follow the purpose-specific authorization in run-record.md. |
 | `operation-intent` | Unique `operation_id`, `operation` (`worktree-create`, `agent-start`, `worktree-remove`, `workspace-close`), exact `target` object. Record before the corresponding Herdr mutation. Duplicate IDs fail. |
 | `operation-result` | `operation_id`, observed `result` identifiers/evidence. An uncertain operation must be inspected before recording its result or attempting a different operation. |
 | `attempt` | `task`, `resource:{worktree,branch,workspace,pane,agent,session}`. `resource.session` is the run's `host.session`, never the worker's harness session, which `prompt` carries as `worker_session`. Validates Git identity, isolation, base, dependencies, resource collisions and the saved concurrency limit. Verify every dependency task first: a reported-but-unverified dependency is incomplete, and the refusal names each blocking task with its state, such as `no attempt`, `reported but unverified` or `abandoned`, naming any other attempt state as it is (`ready`, `dispatch-uncertain`, `handed-off`). Verify or abandon the previous role's task before `attempt` for the next role in the same worktree: its live attempt is a resource collision there. A later attempt on a moved HEAD passes `approved_base`, the explicitly approved integration commit as a full or abbreviated commit ID, resolved through `git rev-parse --verify <value>^{commit}` against the run repo; a different commit refuses, and a branch or tag name is refused by name, because the worktree's own branch always resolves to its HEAD and would approve any move. Returns attempt ID and `report_path`. |
@@ -274,7 +276,7 @@ permission denial, rebuild and validate the intended input before continuing;
 a later record is reconciliation evidence, never proof of prior intent.
 
 1. Initialize a draft run with the known repo/base, intended branch, host binding,
-   profiles and resolved `concurrency`. Record approved decisions only after their user stop. Inspect
+   profiles and resolved `concurrency`. Record `approve` only after its required confirmation and checks (for delivery: the user's brief confirmation at the grilling stop plus the orchestrator's check of the plan and seams against the code). Inspect
    repo/base, worktree inventory, branch refs and destination path before
    creating anything. A pre-existing branch/path/name is a collision, even if
    Herdr would reuse it. Journal exact creation intent, then run

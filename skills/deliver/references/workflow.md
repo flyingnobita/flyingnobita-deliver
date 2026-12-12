@@ -1,8 +1,9 @@
 # Delivery workflow guide
 
 Use `deliver` (or `flyingnobita-deliver`) for a description, issue, spec or ticket graph.
-It confirms a brief, checks the baseline, settles open decisions, gets a plan
-and test seams approved, then builds, independently verifies, reviews, optionally
+It confirms a brief, checks the baseline, settles open decisions, produces a plan
+and checks its test seams against the code and brief, then builds, independently
+verifies, reviews, optionally
 activates a local preview or tests in the real environment, and ships within the
 approved authority.
 

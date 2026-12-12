@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-13, 2026 - 05:02 AM +08 - Remove the `deliver` plan-approval stop: the orchestrator checks the plan, its slices and seams against the code and the confirmed brief, records `approve` from that check plus the user's brief confirmation before any build task, and proceeds without a user stop for destructive slices and single-unit-to-ticket-graph splits alike; the final report names the slices and seams built.
+
 - Dec-13, 2026 - 12:20 AM +08 - Track this repository's work in GitHub Issues linked to the Kaneo `DLV` board by default, with a filing recipe in `docs/agents/issue-tracker.md`, and let Deliver take a default tracker from the user's global instructions instead of asking.
 
 - Dec-12, 2026 - 10:22 PM +08 - Accept only a full or abbreviated commit ID as `approved_base` at `attempt`, so a branch or tag name, an unresolvable value and a different commit are refused by name; name each blocking dependency and its state in the `dependencies incomplete` refusal; and define the retro ledger's closed `severity` and `fix_type` sets with the recurrence ladder's `Authority` and `Runtime check` ceilings (DLV-29 #33, DLV-21 #25).

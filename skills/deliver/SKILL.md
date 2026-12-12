@@ -18,10 +18,9 @@ belong to the role, not the orchestrator.
 **Stops** are the only points where you end your turn to wait for the user:
 
 1. the grilling round;
-2. plan approval;
-3. any **scope change**: a finding that changes what is being built or why;
-4. the local preview, when the approved plan waits for the user to try it;
-5. the PR draft, for an **upstream repo** only.
+2. any **scope change**: a finding that changes what is being built or why;
+3. the local preview, when the approved plan waits for the user to try it;
+4. the PR draft, for an **upstream repo** only.
 
 Work that needs steps only the user can perform (credentials, CI secrets, a third-party dashboard) is also a stop: load `wizard` (or `mattpocock-wizard`) to generate a guided script for those steps, and resume when the user reports them done.
 
@@ -89,13 +88,13 @@ Direct repo: also load `domain-modeling` (or `mattpocock-domain-modeling`), so g
 
 Done when every open decision is settled and the user has confirmed the brief.
 
-## 4. Plan stop
+## 4. Plan
 
 Start the planner role, read-only, with the brief and the decisions. Its plan must name:
 
 - the vertical **slices** of the work, in order, marking each **destructive** slice: one that deletes, rolls back, prunes or overwrites durable state, together with the stronger implementer profile it runs on ([pipeline.md](references/pipeline.md#build));
 - the **local preview** step when the user asked for one: what it activates, the activation command, the state it replaces, and how and when that state is restored, placed before the ship stage;
-- the **seams**: the public interfaces the tests go through, each with a line on what it catches and what it misses (`tdd` tests only at seams the user confirmed). A source that is rendered, compiled or generated before use (a template, a config generator) has its seam at the real renderer's output: tests run that renderer on the unmodified source, never parse the source as text;
+- the **seams**: the public interfaces the tests go through, each with a line on what it catches and what it misses (`tdd` tests only at seams confirmed in the plan; you confirm each seam against the code and the confirmed brief, and a seam the brief or decisions do not support is a scope change). A source that is rendered, compiled or generated before use (a template, a config generator) has its seam at the real renderer's output: tests run that renderer on the unmodified source, never parse the source as text;
 - the commands for the tests, the full suite and the linters, and the plan's required test list by name: every file the change touches under a test directory (`tests/`, `test/`, `spec/` ...), helpers and tools included, each with exactly one kind from the contract, `behavioral`, `guard` or `bootstrap`; a group testing a new public surface is `bootstrap`, imports it at module scope, and states its plan-backed reason, and test infrastructure that locates a moved or new package is `bootstrap` ([test evidence](references/test-evidence.md));
 - when the plan keeps occurrences unchanged (a rename, a migration): the **kept classes**, every occurrence the plan leaves as it is, each with a guard test or a grep-based check in the required test list, so renaming a kept class fails a named check instead of passing a `git grep` audit;
 - when the product ships or fingerprints its own tree: the end-to-end command that prepares and validates the real artifact, and each gate it runs (freshness, fingerprint, leak checks), checked against every preparation step the plan requires so no required step is one a gate refuses;
@@ -124,13 +123,13 @@ which record the ceiling keeps.
 A task with no ordering-sensitive behaviour stays a small plan and gains no
 event-order section.
 
-For a single unit with **independent, substantial** parts (separate modules, no shared seams), the planner may propose them as a ticket graph with blocking edges, justifying the split against its cost: a worktree, an implementer and a merge per ticket, and a whole-branch review. The user approves the split with the plan; small or interdependent work stays one unit.
+For a single unit with **independent, substantial** parts (separate modules, no shared seams), the planner may propose them as a ticket graph with blocking edges, justifying the split against its cost: a worktree, an implementer and a merge per ticket, and a whole-branch review. You confirm the split against the brief and the code and proceed without a user stop, and a destructive slice proceeds without a plan-approval stop too; a split or slice that changes what is being built or why is a scope change. Small or interdependent work stays one unit.
 
 For a bug whose cause the input does not establish, the planner loads `diagnosing-bugs` (or `mattpocock-diagnosing-bugs`) and reproduces the bug before planning; a bug that does not reproduce is a scope change. The planner may also load `research` (or `mattpocock-research`) for external facts, `codebase-design` (or `mattpocock-codebase-design`) when the change moves a module interface, and `prototype` (or `mattpocock-prototype`) for a question code answers faster than discussion.
 
-Read the plan yourself and check its claims against the code. Present the plan, its seams and what you verified.
+Read the plan yourself and check its claims, slices and seams against the code and the confirmed brief, and stop on a seam, slice or split the brief and decisions do not support: that is a scope change. Present what you verified.
 
-Done when the user approves the plan and its seams, then `approve` records that approval with `approved` holding the `brief`, `plan` and `seams`, plus the actual request/approval as `evidence`. Record it before any build task or attempt exists, because `attempt` refuses without it. For a ticket graph, the plan is the ticket breakdown and its order. Then commit the approved `AGENTS.md` rules, tracker records and domain docs on the work branch following repository commit rules (or a configured custom commit skill), before the build starts. Delivery records (handoffs, plans, progress logs) stay in the run directory when the product ships or fingerprints its own tree, since their local paths would enter the artifact.
+Done when that check is recorded: `approve` takes `approved` holding the `brief`, `plan` and `seams`, with `evidence` citing the user's brief confirmation at the grilling stop and your check of the plan and seams against the code. Record it before any build task or attempt exists, because `attempt` refuses without it. For a ticket graph, the plan is the ticket breakdown and its order. Then commit the approved `AGENTS.md` rules, tracker records and domain docs on the work branch following repository commit rules (or a configured custom commit skill), before the build starts. Delivery records (handoffs, plans, progress logs) stay in the run directory when the product ships or fingerprints its own tree, since their local paths would enter the artifact.
 
 ## 5. Build
 
@@ -172,4 +171,4 @@ legitimate ends: record their own stage (`blocked` or `report`) instead of
 forcing `complete`, and name what remains open in the report. `ship` is a gate,
 not an end state for unfinished work.
 
-End with a short report: what changed, the evidence (tests, red check, review, QA), the commit, the PR, the merged commit for a direct repo, any dependency fallback used, and the outstanding-work references. After a run with scope changes, review loops beyond the first, or fallbacks, suggest `/deliver-retro` (or `/flyingnobita-deliver-retro`) in this session. This message is the user's notification that the work is done.
+End with a short report: what changed and the slices and seams built, the evidence (tests, red check, review, QA), the commit, the PR, the merged commit for a direct repo, any dependency fallback used, and the outstanding-work references. After a run with scope changes, review loops beyond the first, or fallbacks, suggest `/deliver-retro` (or `/flyingnobita-deliver-retro`) in this session. This message is the user's notification that the work is done.

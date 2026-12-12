@@ -11,7 +11,7 @@ Use `approve` with `run_id`, `approved` and actual user-request/approval
 
 | Purpose | Required approved fields | Allowed roles |
 |---|---|---|
-| `delivery` | `brief`, `plan`, `seams` | planner before approval; implementer/reviewer/qa after approval |
+| `delivery` | `brief`, `plan`, `seams`, with `evidence` citing the user's brief confirmation at the grilling stop plus the orchestrator's check of the plan and seams against the code | planner before approve; implementer/reviewer/qa after approve |
 | `setup` | `setup`: selected profiles and no-edit smoke-test scope | smoke only |
 | `review-only` | `review`: target SHA, fixed point, spec and read-only request | reviewer only |
 | `review-repair` | `review`: target SHA, fixed point, spec and allowed repairs; `seams`: confirmed repair test interfaces | reviewer and implementer |
