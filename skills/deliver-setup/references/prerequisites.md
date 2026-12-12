@@ -25,7 +25,7 @@ The suite's own companions (`deliver`, `deliver-setup`, `deliver-review`,
 | `git` | `git --version`; target repo has a remote default branch | Install git through the host's package manager |
 | `gh` | `gh auth status` succeeds for the account that will push | Install GitHub CLI (<https://cli.github.com>) and run `gh auth login`. Needed to fork, push, open and merge PRs |
 | Python 3.11+ | `python3 -c 'import tomllib'` | Install Python 3.11+. Needed by `deliver-runtime` and project TOML |
-| Bundled helpers | `python3 <deliver skill>/scripts/deliver-runtime.py select-host <<<'{}'` prints an `Error:` line, not a missing-file error; `deliver-orca-preflight.py` exists beside it | Reinstall the `deliver` skill folder whole (or `flyingnobita-deliver`); the helpers ship inside it |
+| Bundled helpers | `python3 <deliver skill>/scripts/deliver-runtime.py select-host <<<'{}'` prints an `Error:` line, not a missing-file error; `deliver-orca-preflight.py` and `deliver-qa-process.py` exist beside it | Reinstall the `deliver` skill folder whole (or `flyingnobita-deliver`); the helpers ship inside it |
 
 ## Required per host
 

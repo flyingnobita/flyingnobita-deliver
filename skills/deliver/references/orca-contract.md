@@ -75,6 +75,15 @@ all disposable workspaces. Plan meaningful independent commands before dispatch:
 behavior tests and lint for build, evidence/diff checks for planning and review,
 and actual user-facing commands for QA. No new approval is implied by compiling.
 
+## QA cleanup receipt
+
+A `qa` acceptance job in a `qa_contract` run seals only with a fresh `cleanup_receipt`
+from `qa-launch` ({path, sha256}; [qa.md](qa.md#driver-preflight-launch-and-cleanup-receipt)).
+The receipt binds the job, its dispatch, the verified commit and the job's `qa_nonce`;
+the job's `latest_qa_replay_id` must name it, so a newer replay invalidates it even when
+that replay fails. A failed preflight records a harness failure and blocks the live
+launch. Unrelated native inventory changes stay unattributed; they never satisfy cleanup.
+
 Nested reviewers use the same compiler for their complete axis packets before
 native task creation. They return packet/spec evidence, every attempt and the
 resulting durable axis reports in their final review artifact. They do not gain

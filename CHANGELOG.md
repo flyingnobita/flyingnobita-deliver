@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-13, 2026 - 05:20 AM +08 - Preflight a QA driver before any live run and seal QA acceptance only with a fresh, runtime-observed cleanup receipt: `deliver-runtime qa-preflight`/`qa-launch` check shell and declared Python syntax, required env and the argv/env/scratch round trip, then run `live_args` through the new foreground owned-child `deliver-qa-process.py`, which rechecks boot, UID, start and marker identity before any fallback signal; `verify` and `orca-verify` reject stale or foreign receipts, uncleaned owned resources and harness failures while preserving unattributed unrelated inventory changes (DLV-43 #47).
+
 - Dec-13, 2026 - 12:20 AM +08 - Track this repository's work in GitHub Issues linked to the Kaneo `DLV` board by default, with a filing recipe in `docs/agents/issue-tracker.md`, and let Deliver take a default tracker from the user's global instructions instead of asking.
 
 - Dec-12, 2026 - 10:22 PM +08 - Accept only a full or abbreviated commit ID as `approved_base` at `attempt`, so a branch or tag name, an unresolvable value and a different commit are refused by name; name each blocking dependency and its state in the `dependencies incomplete` refusal; and define the retro ledger's closed `severity` and `fix_type` sets with the recurrence ladder's `Authority` and `Runtime check` ceilings (DLV-29 #33, DLV-21 #25).
