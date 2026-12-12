@@ -50,8 +50,9 @@ A driver is an absolute executable and must follow this protocol:
   payload is simply not checked.
 - `deliver-qa-process.py` appends `--qa-marker=<nonce>` to the live command line; accept
   and ignore it, and do not re-exec without preserving the arguments.
-- Write only inside `$DELIVER_QA_SCRATCH`, prefix every created resource with the owner
-  prefix, and remove it before exiting.
+- Write working files only inside `$DELIVER_QA_SCRATCH` (plus the report at
+  `$DELIVER_QA_REPORT`), prefix every created resource with the owner prefix, and remove it
+  before exiting.
 
 `deliver-qa-process.py` runs one foreground owned child. It releases the child by
 closing stdin (`--release-file` holds the release until that file appears) and reaps it.
