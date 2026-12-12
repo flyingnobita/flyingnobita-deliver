@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-13, 2026 - 12:20 AM +08 - Track this repository's work in GitHub Issues linked to the Kaneo `DLV` board by default, with a filing recipe in `docs/agents/issue-tracker.md`, and let Deliver take a default tracker from the user's global instructions instead of asking.
+
 - Dec-12, 2026 - 10:22 PM +08 - Accept only a full or abbreviated commit ID as `approved_base` at `attempt`, so a branch or tag name, an unresolvable value and a different commit are refused by name; name each blocking dependency and its state in the `dependencies incomplete` refusal; and define the retro ledger's closed `severity` and `fix_type` sets with the recurrence ladder's `Authority` and `Runtime check` ceilings (DLV-29 #33, DLV-21 #25).
 
 - Dec-12, 2026 - 10:13 PM +08 - Add a repository `AGENTS.md` whose autonomous delivery rule lets agents push, open a pull request and merge a delivery once the full suite, review and any QA pass.
