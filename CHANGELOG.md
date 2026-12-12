@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-13, 2026 - 5:26 AM +08 - Hold the live-deploy gates against caller text and older commits: always derive outgoing commit messages from Git (a supplied list must match), require the landed commit tree and message to match the checked publication and the exact published head while the branch exists, refuse a scope demotion through `approve`, keep reviewer/QA seals on the recorded publication tree after cleanup, and reject malformed issue lists and noncanonical question markers (DLV-54 #60, DLV-55 #61).
+
 - Dec-13, 2026 - 4:56 AM +08 - Add `completion_scope` with a live-deploy publication check (no closing references before merge), an exact merged deployment target, target-bound deploy authorization and verification, and tracker closure only after the read-back; reject nonblocking or already-settled worker questions and carry informational notes; document browser-API checks against resolved build targets and the two-parent merge landing route with inherited test provenance (DLV-54 #60, DLV-55 #61, DLV-56 #62, DLV-57 #63).
 
 - Dec-13, 2026 - 12:20 AM +08 - Track this repository's work in GitHub Issues linked to the Kaneo `DLV` board by default, with a filing recipe in `docs/agents/issue-tracker.md`, and let Deliver take a default tracker from the user's global instructions instead of asking.
