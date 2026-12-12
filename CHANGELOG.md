@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-13, 2026 - 4:56 AM +08 - Add `completion_scope` with a live-deploy publication check (no closing references before merge), an exact merged deployment target, target-bound deploy authorization and verification, and tracker closure only after the read-back; reject nonblocking or already-settled worker questions and carry informational notes; document browser-API checks against resolved build targets and the two-parent merge landing route with inherited test provenance (DLV-54 #60, DLV-55 #61, DLV-56 #62, DLV-57 #63).
+
 - Dec-13, 2026 - 12:20 AM +08 - Track this repository's work in GitHub Issues linked to the Kaneo `DLV` board by default, with a filing recipe in `docs/agents/issue-tracker.md`, and let Deliver take a default tracker from the user's global instructions instead of asking.
 
 - Dec-12, 2026 - 10:22 PM +08 - Accept only a full or abbreviated commit ID as `approved_base` at `attempt`, so a branch or tag name, an unresolvable value and a different commit are refused by name; name each blocking dependency and its state in the `dependencies incomplete` refusal; and define the retro ledger's closed `severity` and `fix_type` sets with the recurrence ladder's `Authority` and `Runtime check` ceilings (DLV-29 #33, DLV-21 #25).
