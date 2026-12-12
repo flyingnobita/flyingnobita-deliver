@@ -48,6 +48,17 @@ def concurrency(value):
     return value
 
 
+def completion_scope(data, previous=None):
+    approved = data.get('approved') or {}
+    require(isinstance(approved, dict), 'approved decisions must be an object')
+    chosen = data.get('completion_scope')
+    if chosen is None:
+        chosen = approved.get('completion_scope')
+    require(chosen is None or chosen in COMPLETION_SCOPES,
+            'completion_scope must be code-only or live-deploy')
+    return previous if chosen is None else chosen
+
+
 PURPOSES = {
     'delivery': (('brief', 'plan', 'seams'), ('planner', 'implementer', 'reviewer', 'qa')),
     'setup': (('setup',), ('smoke',)),
@@ -64,6 +75,13 @@ SETTLED_BOUND_S = 300
 GATE_CONTRACT = 2
 # An attempt in one of these states is processed; nothing about it is pending.
 SETTLED_STATUSES = ('verified', 'recovered', 'continued', 'handed-off', 'abandoned', 'superseded')
+COMPLETION_SCOPES = ('code-only', 'live-deploy')
+NONBLOCKING_QUESTION_KINDS = ('note', 'info', 'informational', 'nonblocking')
+DEPLOY_HANDOFF = 'Waiting on you - say deploy'
+CLOSING_REFERENCE = re.compile(
+    r'\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s*'
+    r'(?:https?://github\.com/[^\s/]+/[^\s/]+/issues/\d+|'
+    r'(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d+)', re.IGNORECASE)
 
 
 def purpose_of(task):
@@ -383,6 +401,7 @@ def create(data):
     require(type(bound) is int and 1 <= bound <= 86400, 'settled bound must be 1-86400 seconds')
     purpose = data.get('purpose', 'delivery')
     require(purpose in PURPOSES, 'unknown run purpose')
+    scope = completion_scope(data)
     run_id = uuid.uuid4().hex
     directory = root / run_id
     directory.mkdir(mode=0o700)
@@ -393,6 +412,10 @@ def create(data):
               'tasks': {}, 'evidence': [], 'concurrency': limit, 'purpose': purpose,
               'settled_bound_s': bound, 'gate_contract': GATE_CONTRACT,
               'test_contract': 1, 'profile_contract': 1, 'receipt_contract': 1}
+    if scope is not None:
+        record['completion_scope'] = scope
+        if scope == 'live-deploy':
+            record['deploy'] = {'status': 'pending-approval', 'history': []}
     if data['host']['host'] == 'orca':
         contract = data.get('orca_contract', 2)
         require(type(contract) is int and contract in (1, 2), 'unsupported Orca contract')
@@ -465,9 +488,12 @@ def orca_evidence(command, data, record, directory):
         require('report' not in job, 'report is immutable')
         require(data.get('outcome') in ('succeeded', 'failed') and data.get('checks')
                 and isinstance(data.get('questions'), list) and data.get('evidence'), 'incomplete completion report')
+        validate_questions(record, data)
         require(data['commit'] == orca_head(record, job), 'report commit mismatch')
         report = {k: data[k] for k in ('native_run', 'native_task', 'dispatch', 'outcome', 'commit',
                                       'checks', 'questions', 'evidence')}
+        if 'notes' in data:
+            report['notes'] = data['notes']
         if record.get('orca_contract', 1) >= 2:
             require(data.get('artifact_path') == job['packet']['report_path'],
                     'matching packet report artifact required')
@@ -923,6 +949,237 @@ def final_tree(record):
                      'record the approved landing ref as approved.landing_ref before this checkpoint')
 
 
+def ref_exists(record, ref):
+    return subprocess.run(['git', '-C', record['repo'], 'rev-parse', '--verify', '--quiet', ref],
+                          capture_output=True, check=False).returncode == 0
+
+
+def destination_ref(record):
+    return ((record.get('approved') or {}).get('landing_ref')
+            or 'refs/heads/' + record['branch'])
+
+
+def validate_publication(record, data):
+    """Validate the exact pre-publication payload; closing refs are held for live deploys."""
+    require(record.get('completion_scope') == 'live-deploy',
+            'publication-check applies to live-deploy runs')
+    head = data.get('head')
+    require(isinstance(head, str) and re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', head),
+            'publication-check requires the full approved head commit ID')
+    head = git(record['repo'], 'rev-parse', '--verify', head + '^{commit}')
+    branch = 'refs/heads/' + record['branch']
+    require(ref_exists(record, branch),
+            'the run branch is missing; the publication head cannot be approved')
+    require(git(record['repo'], 'rev-parse', branch + '^{commit}') == head,
+            'publication head differs from the approved branch head; recheck the publication payload')
+    title, body = data.get('pr_title'), data.get('pr_body')
+    require(isinstance(title, str) and title.strip(),
+            'publication-check requires the exact proposed pr_title')
+    require(isinstance(body, str) and body.strip(),
+            'publication-check requires the exact proposed pr_body')
+    messages = data.get('commit_messages')
+    if messages is None:
+        output = subprocess.check_output(
+            ['git', '-C', record['repo'], 'log', '--format=%B%x00',
+             record['baseline'] + '..' + head], text=True)
+        messages = [message.strip() for message in output.split('\x00') if message.strip()]
+    require(isinstance(messages, list) and messages and all(
+        isinstance(message, str) and message.strip() for message in messages),
+            'publication-check requires the outgoing commit messages')
+    merge = data.get('merge_message')
+    require(isinstance(merge, str) and merge.strip(),
+            'publication-check requires the exact merged/squash message')
+    issues = data.get('issues')
+    if issues is not None:
+        require(isinstance(issues, list) and issues and len(set(issues)) == len(issues)
+                and all(type(issue) is int and issue > 0 for issue in issues),
+                'publication-check issues must be unique positive ticket numbers')
+    texts = [('pr_title', title), ('pr_body', body), ('merge message', merge)] + [
+        ('commit message', message) for message in messages]
+    for field, text in texts:
+        match = CLOSING_REFERENCE.search(text)
+        if match is not None:
+            raise ValueError('closing reference in ' + field + ': ' + match.group(0))
+    combined = '\n'.join([title, body, merge, *messages])
+    for issue in issues or []:
+        require(re.search(r'(?<![\w/])#%d(?!\d)' % issue, combined)
+                or re.search(r'/issues/%d(?!\d)' % issue, combined),
+                'nonclosing reference required for issue #%d' % issue)
+    return {'head': head, 'tree': git(record['repo'], 'rev-parse', head + '^{tree}'),
+            'digest': hashlib.sha256(json.dumps(
+                {'head': head, 'pr_title': title, 'pr_body': body,
+                 'commit_messages': messages, 'merge_message': merge,
+                 'issues': issues}, sort_keys=True).encode()).hexdigest(),
+            'issues': issues}
+
+
+def record_publication(previous, current):
+    entry = {**current, 'at': observed_at()}
+    if isinstance(previous, dict):
+        entry['history'] = (previous.get('history') or []) + [
+            {key: previous[key] for key in ('head', 'tree', 'digest', 'issues', 'at') if key in previous}]
+    return entry
+
+
+def record_ship_target(record, data):
+    """Record the exact merged commit on the destination as the deployment target."""
+    publication = record.get('publication')
+    require(isinstance(publication, dict) and publication.get('head') and publication.get('digest'),
+            'a recorded publication-check is required before the live-deploy ship checkpoint')
+    branch = 'refs/heads/' + record['branch']
+    if ref_exists(record, branch):
+        require(git(record['repo'], 'rev-parse', branch + '^{tree}') == publication.get('tree'),
+                'the run branch moved after the publication check; recheck the publication payload')
+    deploy = record.setdefault('deploy', {'status': 'pending-approval', 'history': []})
+    merged = data.get('merged_commit') or (deploy.get('target') or {}).get('commit')
+    require(isinstance(merged, str) and re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', merged),
+            'the exact merged commit on the destination is required')
+    merged = git(record['repo'], 'rev-parse', '--verify', merged + '^{commit}')
+    destination = destination_ref(record)
+    require(ref_exists(record, destination),
+            'the destination ref for the deployment target is missing')
+    require(subprocess.run(['git', '-C', record['repo'], 'merge-base', '--is-ancestor',
+                            merged, destination], capture_output=True, check=False).returncode == 0,
+            'the merged commit is not on the approved destination')
+    target = {'commit': merged, 'tree': git(record['repo'], 'rev-parse', merged + '^{tree}'),
+              'head': publication['head'], 'head_tree': publication['tree'],
+              'ref': destination, 'at': observed_at()}
+    previous = deploy.get('target')
+    if previous is not None and previous.get('commit') != merged:
+        deploy.setdefault('history', []).append({
+            'target': previous, 'status': deploy.get('status'),
+            'approval': deploy.get('approval'), 'verification': deploy.get('verification'),
+            'at': observed_at()})
+        deploy['status'] = 'pending-approval'
+        deploy.pop('approval', None)
+        deploy.pop('verification', None)
+    deploy['target'] = target
+    if deploy.get('status') in ('approved', 'verified'):
+        deploy.pop('handoff', None)
+    else:
+        deploy['status'] = 'pending-approval'
+        deploy['handoff'] = DEPLOY_HANDOFF
+
+
+def require_target_current(record):
+    deploy = record.get('deploy') or {}
+    target = deploy.get('target')
+    require(isinstance(target, dict) and target.get('commit') and target.get('head_tree'),
+            'a recorded deployment target is required; record the merged commit at the ship checkpoint')
+    require(git(record['repo'], 'rev-parse', '--verify',
+                target['commit'] + '^{commit}') == target['commit'],
+            'the recorded deployment target commit no longer resolves')
+    branch = 'refs/heads/' + record['branch']
+    if ref_exists(record, branch):
+        require(git(record['repo'], 'rev-parse', branch + '^{tree}') == target['head_tree'],
+                'deployment target is stale: the run branch moved after the target was recorded')
+    destination = target.get('ref') or destination_ref(record)
+    require(ref_exists(record, destination),
+            'the destination ref for the deployment target is missing')
+    require(subprocess.run(['git', '-C', record['repo'], 'merge-base', '--is-ancestor',
+                            target['commit'], destination],
+                           capture_output=True, check=False).returncode == 0,
+            'deployment target is stale: the merged commit is not on ' + destination)
+    return target
+
+
+def require_deploy_verified(record):
+    deploy = record.get('deploy') or {}
+    status = deploy.get('status')
+    if status == 'pending-approval':
+        require(False, 'deployment is pending user authorization: ' + DEPLOY_HANDOFF)
+    require(status == 'verified', 'deployment is approved but not verified for the recorded target')
+    target = require_target_current(record)
+    verification = deploy.get('verification') or {}
+    require(verification.get('commit') == target['commit'] and verification.get('tree') == target['tree'],
+            'deploy verification differs from the recorded deployment target')
+
+
+def deploy_approve(record, data):
+    require(record.get('completion_scope') == 'live-deploy',
+            'deploy-approve applies to live-deploy runs')
+    deploy = record.get('deploy') or {}
+    target = deploy.get('target')
+    require(isinstance(target, dict) and target.get('commit'),
+            'record the merged deployment target at the ship checkpoint first')
+    require_target_current(record)
+    require(data.get('commit') == target['commit'],
+            'deploy-approve commit differs from the recorded deployment target')
+    require(isinstance(data.get('evidence'), str) and data['evidence'].strip(),
+            'the user deploy authorization evidence is required')
+    deploy.setdefault('history', []).append(
+        {'status': deploy.get('status'), 'commit': target['commit'],
+         'evidence': data['evidence'], 'at': observed_at()})
+    deploy['approval'] = {'evidence': data['evidence'], 'commit': target['commit'],
+                          'at': observed_at()}
+    if deploy.get('status') != 'verified':
+        deploy['status'] = 'approved'
+        deploy.pop('handoff', None)
+
+
+def deploy_verify(record, data):
+    require(record.get('completion_scope') == 'live-deploy',
+            'deploy-verify applies to live-deploy runs')
+    deploy = record.get('deploy') or {}
+    target = deploy.get('target')
+    require(isinstance(target, dict) and target.get('commit'),
+            'record the merged deployment target at the ship checkpoint first')
+    require(deploy.get('status') in ('approved', 'verified'),
+            'deployment must be authorized before verification')
+    require_target_current(record)
+    require(data.get('commit') == target['commit'],
+            'deploy verification commit differs from the recorded deployment target')
+    checks = data.get('checks')
+    require(isinstance(checks, list) and checks and all(
+        isinstance(check, dict) and isinstance(check.get('command'), list) and check['command']
+        and all(isinstance(arg, str) and arg for arg in check['command'])
+        and check.get('exit_code') == 0 and check.get('commit') == target['commit']
+        for check in checks),
+            'deploy verification needs successful checks: a list of '
+            '{command: [argv strings], exit_code: 0, commit} for the recorded target')
+    require(isinstance(data.get('evidence'), str) and data['evidence'].strip(),
+            'deploy verification evidence is required')
+    deploy.setdefault('history', []).append(
+        {'status': deploy.get('status'), 'commit': target['commit'],
+         'evidence': data['evidence'], 'at': observed_at()})
+    deploy['verification'] = {'commit': target['commit'], 'tree': target['tree'],
+                              'checks': checks, 'evidence': data['evidence'],
+                              'at': observed_at()}
+    deploy['status'] = 'verified'
+    deploy.pop('handoff', None)
+
+
+def tracker_close(record, data):
+    """The closure precondition: authorize, write, then report the tracker read-back."""
+    if record.get('completion_scope') == 'live-deploy':
+        require_deploy_verified(record)
+    issues = data.get('issues')
+    require(isinstance(issues, list) and issues and len(set(issues)) == len(issues)
+            and all(type(issue) is int and issue > 0 for issue in issues),
+            'tracker-close requires unique positive ticket numbers')
+    require(isinstance(data.get('evidence'), str) and data['evidence'].strip(),
+            'tracker-close evidence is required')
+    previous = record.get('tracker_close')
+    require(previous is None or previous.get('issues') == issues,
+            'tracker closure was recorded for different tickets')
+    history = (previous or {}).get('history') or []
+    if previous is not None:
+        history = history + [{key: previous[key] for key in
+                              ('status', 'issues', 'evidence', 'read_back', 'at') if key in previous}]
+    entry = {'issues': issues, 'evidence': data['evidence'], 'history': history,
+             'at': observed_at()}
+    read_back = data.get('read_back')
+    if read_back in (None, ''):
+        require(not previous or previous.get('status') != 'closed',
+                'tracker closure is already recorded from its read-back')
+        entry['status'] = 'authorized'
+    else:
+        require(isinstance(read_back, str) and read_back.strip(),
+                'tracker closure requires the observed tracker read-back')
+        entry.update(status='closed', read_back=read_back)
+    record['tracker_close'] = entry
+
+
 def require_final_tree(record, stage):
     """A shipping or complete checkpoint carries no unresolved work and an accepted final tree."""
     unresolved = []
@@ -1088,6 +1345,54 @@ def validate_report_command(data):
     return {'valid': True, 'sha256': report_digest(candidate)}
 
 
+def settled_decisions(record):
+    """The approved decision keys a worker question must not reopen."""
+    approved = record.get('approved') or {}
+    settled = {key for key, value in approved.items() if key != 'decisions' and value is not None}
+    decisions = approved.get('decisions')
+    if isinstance(decisions, dict):
+        settled |= {key for key, value in decisions.items() if value is not None}
+    if record.get('completion_scope'):
+        settled.add('completion_scope')
+    return settled
+
+
+def question_label(item):
+    if isinstance(item, str):
+        return item
+    if isinstance(item, dict):
+        text = item.get('question', item.get('text'))
+        return text if isinstance(text, str) else json.dumps(item, sort_keys=True)
+    return str(item)
+
+
+def validate_questions(record, report):
+    """Only genuine blockers belong in questions; explicit nonblocking or settled ones are refused."""
+    questions = report.get('questions')
+    require(isinstance(questions, list), 'questions must be a list')
+    settled = settled_decisions(record)
+    for item in questions:
+        if isinstance(item, dict):
+            require(item.get('blocking') is not False and item.get('nonblocking') is not True
+                    and item.get('kind') not in NONBLOCKING_QUESTION_KINDS,
+                    'explicit nonblocking question belongs in notes, not questions: '
+                    + question_label(item))
+            decision = item.get('decision', item.get('decision_key', item.get('settled_decision')))
+            require(decision is None or decision not in settled,
+                    'question references a settled decision: ' + str(decision))
+    notes = report.get('notes')
+    if notes is not None:
+        require(isinstance(notes, list), 'notes must be a list')
+        for note in notes:
+            if isinstance(note, str):
+                require(note.strip(), 'notes require non-empty text')
+            else:
+                require(isinstance(note, dict) and any(
+                    isinstance(note.get(key), str) and note[key].strip()
+                    for key in ('text', 'note')),
+                    'notes require non-empty text or a text/note object')
+
+
 def validate_report(record, task, data, attempt, report):
     """The one validation path shared by registration and the worker's dry run."""
     require(isinstance(report, dict), 'report must be a JSON object')
@@ -1096,7 +1401,7 @@ def validate_report(record, task, data, attempt, report):
             'report identity mismatch')
     require(isinstance(report.get('checks'), list) and report['checks'],
             'checks must be a nonempty list')
-    require(isinstance(report.get('questions'), list), 'questions must be a list')
+    validate_questions(record, report)
     require(report.get('commit') == check_resource(record, attempt['resource']), 'report commit mismatch')
     test_report(record, task, attempt, report)
     if record.get('profile_contract') == 1:
@@ -1671,6 +1976,22 @@ def run_command(command, data):
             record['evidence'].append({'previous_approved': record['approved'],
                                        'approved': approved, 'user_approval': data['evidence']})
             record['approved'] = approved
+            scope = completion_scope(data, record.get('completion_scope'))
+            if scope is not None:
+                record['completion_scope'] = scope
+                if scope == 'live-deploy':
+                    record.setdefault('deploy', {'status': 'pending-approval', 'history': []})
+        elif command == 'publication-check':
+            publication = validate_publication(record, data)
+            if data.get('dry_run') is True:
+                return {'valid': True, **publication}
+            record['publication'] = record_publication(record.get('publication'), publication)
+        elif command == 'deploy-approve':
+            deploy_approve(record, data)
+        elif command == 'deploy-verify':
+            deploy_verify(record, data)
+        elif command == 'tracker-close':
+            tracker_close(record, data)
         elif command == 'checkpoint':
             host = data.get('host')
             require(isinstance(host, dict),
@@ -1687,6 +2008,11 @@ def run_command(command, data):
             acknowledgement = require_settled_processed(record, data)
             if data['stage'] in ('ship', 'complete'):
                 require_final_tree(record, data['stage'])
+            if record.get('completion_scope') == 'live-deploy':
+                if data['stage'] == 'ship':
+                    record_ship_target(record, data)
+                elif data['stage'] == 'complete':
+                    require_deploy_verified(record)
             if data['stage'] == 'complete':
                 pending = [key for key, token in record.get('continuations', {}).items()
                            if token['status'] == 'pending']
