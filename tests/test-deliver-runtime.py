@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Behavior tests through deliver-runtime's JSON CLI."""
+import fcntl
 import json
 import hashlib
 import os
@@ -19,11 +20,20 @@ FIXTURE_PROFILES = {role: {'harness': 'codex', 'model': 'gpt-6.1-sol', 'effort':
 
 
 class RuntimeTests(unittest.TestCase):
-    def call(self, command, payload, ok=True):
-        result = subprocess.run(['python3', str(SCRIPT), command], input=json.dumps(payload),
-                                text=True, capture_output=True, check=False, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+    def run_cli(self, command, payload, *argv):
+        """The exact stdout bytes, so a byte budget is measured as a caller sees it."""
+        return subprocess.run(['python3', str(SCRIPT), command, *argv], input=json.dumps(payload),
+                              text=True, capture_output=True, check=False,
+                              env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+
+    def call(self, command, payload, ok=True, full=False):
+        result = self.run_cli(command, payload, *(['--full'] if full else []))
         self.assertEqual(result.returncode == 0, ok, result.stderr)
         return json.loads(result.stdout) if ok else result.stderr
+
+    def show(self, payload, ok=True):
+        """The explicit whole-record opt-in these older assertions read."""
+        return self.call('show', payload, ok=ok, full=True)
 
     def test_host_selection_never_falls_back_from_broken_context(self):
         for herdr, paseo, expected in [('confirmed', 'absent', 'herdr'),
@@ -76,7 +86,7 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo, old = self.setup_run(root)
-            original = self.call('show', old)
+            original = self.show(old)
             record = self.call('create', {'state_root': str(root / 'state'), 'repo': str(repo),
                 'host': {'host': 'orca', 'session': 'runtime', 'pane': 'caller'}, 'orca_contract': 1,
                 'approved': original['approved'], 'profiles': {}, 'base': 'main',
@@ -106,7 +116,7 @@ class RuntimeTests(unittest.TestCase):
             self.git(worktree, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
                      '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'changed')
             self.call('orca-verify', verify, ok=False)
-            self.assertFalse(self.call('show', run)['orca_jobs']['build']['verified'])
+            self.assertFalse(self.show(run)['orca_jobs']['build']['verified'])
 
     def test_orca_gate_requires_success_and_no_open_questions(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -132,7 +142,7 @@ class RuntimeTests(unittest.TestCase):
                 verification = {**run, 'job': job, 'dispatch': dispatch, 'commit': record['baseline'],
                                 'host': 'runtime', 'evidence': 'independently read plan and inspected code'}
                 self.call('orca-verify', verification, ok=passes)
-                self.assertEqual(self.call('show', run)['orca_jobs'][job]['verified'], passes)
+                self.assertEqual(self.show(run)['orca_jobs'][job]['verified'], passes)
 
     def test_run_purposes_authorize_only_their_roles(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -223,7 +233,7 @@ class RuntimeTests(unittest.TestCase):
             self.call('orca-settle', report, ok=False)
             artifact.write_text('A durable plan at the approved seam.')
             self.call('orca-settle', report)
-            self.assertFalse(self.call('show', run)['orca_jobs']['plan']['verified'])
+            self.assertFalse(self.show(run)['orca_jobs']['plan']['verified'])
             gate = {**run, 'job': 'plan', 'dispatch': 'dispatch', 'commit': record['baseline'],
                     'host': 'runtime', 'evidence': 'clean HEAD and native success alone'}
             self.call('orca-verify', gate, ok=False)
@@ -240,7 +250,7 @@ class RuntimeTests(unittest.TestCase):
             self.call('orca-verify', {**gate, 'verification': verification}, ok=False)
             artifact.write_text('A durable plan at the approved seam.')
             self.call('orca-verify', {**gate, 'verification': verification})
-            self.assertTrue(self.call('show', run)['orca_jobs']['plan']['verified'])
+            self.assertTrue(self.show(run)['orca_jobs']['plan']['verified'])
 
     def test_strict_review_success_with_findings_is_not_a_clean_gate(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -277,7 +287,7 @@ class RuntimeTests(unittest.TestCase):
                 'argv': ['git', 'diff', '--check'], 'exit_code': 0, 'commit': record['baseline'],
                 'output_path': str(output)}]}
             self.call('orca-verify', {**gate, 'verification': proof}, ok=False)
-            self.assertFalse(self.call('show', run)['orca_jobs']['review']['verified'])
+            self.assertFalse(self.show(run)['orca_jobs']['review']['verified'])
 
     def test_orca_resource_mutations_can_be_journaled(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -319,7 +329,7 @@ class RuntimeTests(unittest.TestCase):
             bad['error']['code'] = 'runtime_error'
             self.call('orca-rejected', {**payload, 'preflight_rejection': bad}, ok=False)
             self.call('orca-rejected', payload)
-            saved = self.call('show', run)['orca_jobs']['plan']
+            saved = self.show(run)['orca_jobs']['plan']
             self.assertEqual(saved['rejection']['preflight_rejection'], rejection)
             self.assertNotIn('report', saved)
             self.call('orca-intent', {**intent, 'job': 'next', 'request_id': 'next'})
@@ -328,13 +338,13 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo, run = self.setup_run(root)
-            original = self.call('show', run)
+            original = self.show(run)
             payload = {'state_root': str(root / 'state'), 'repo': str(repo),
                        'host': original['host'], 'profiles': {}, 'base': 'main', 'branch': 'new'}
             for value in (0, -2, True, '4'):
                 self.call('create', {**payload, 'concurrency': value}, ok=False)
             created = self.call('create', {**payload, 'concurrency': 4})
-            self.assertEqual(self.call('show', {**run, 'run_id': created['run_id']})['concurrency'], 4)
+            self.assertEqual(self.show({**run, 'run_id': created['run_id']})['concurrency'], 4)
 
     def test_profiles_merge_whole_role_and_compile_native_flags(self):
         profile = {'harness': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'medium',
@@ -496,15 +506,237 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo, run = self.setup_run(root)
-            record = self.call('show', run)
+            record = self.show(run)
             self.assertEqual(record['repo'], str(repo.resolve()))
             self.assertEqual(record['schema'], 1)
             self.assertEqual(record['baseline'], self.git(repo, 'rev-parse', 'HEAD'))
             self.assertEqual((root / 'state' / run['run_id']).stat().st_mode & 0o777, 0o700)
             self.call('task', {**run, 'task': 'build', 'dependencies': []})
             self.call('task', {**run, 'task': 'build', 'dependencies': []}, ok=False)
-            self.assertEqual(self.call('show', run)['tasks']['build']['recoveries'], 0)
-            self.call('show', {**run, 'run_id': '../escape'}, ok=False)
+            self.assertEqual(self.show(run)['tasks']['build']['recoveries'], 0)
+            self.show({**run, 'run_id': '../escape'}, ok=False)
+
+    def test_summary_is_readonly_lock_free_and_show_requires_full_opt_in(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, run = self.setup_run(root)
+            state = Path(run['state_root']) / run['run_id']
+            self.assertFalse((state / 'writer.lock').exists())
+            record_path = state / 'run.json'
+            before = (record_path.read_bytes(), record_path.stat().st_mtime_ns, sorted(os.listdir(state)))
+            first = self.run_cli('summary', run)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertLessEqual(len(first.stdout.encode()), 4096)
+            summary = json.loads(first.stdout)
+            self.assertEqual((summary['run_id'], summary['stage']), (run['run_id'], 'setup'))
+            self.assertEqual((summary['attempts'], summary['gates']),
+                             ([], [{'id': 'acceptance:reviewer', 'status': 'missing'}]))
+            self.assertEqual(Path(summary['snapshot']['path']), record_path.resolve())
+            self.assertEqual(summary['snapshot']['bytes'], record_path.stat().st_size)
+            self.assertEqual(set(summary['snapshot']), {'path', 'bytes', 'mtime', 'read_at'})
+            # A lock-free read writes nothing: same bytes, same mtime, no writer lock created.
+            self.assertEqual((record_path.read_bytes(), record_path.stat().st_mtime_ns,
+                              sorted(os.listdir(state))), before)
+            self.assertFalse((state / 'writer.lock').exists())
+            # Second pass over the same seam: a newer record, not a replayed one.
+            self.call('task', {**run, 'task': 'build'})
+            self.assertEqual(json.loads(self.run_cli('summary', run).stdout)['gates'],
+                             [{'id': 'task:build', 'status': 'no attempt'},
+                              {'id': 'acceptance:reviewer', 'status': 'missing'}])
+            self.call('task', {**run, 'task': 'repair'})
+            current = json.loads(self.run_cli('summary', run).stdout)
+            self.assertEqual(current['gates'], [{'id': 'task:build', 'status': 'no attempt'},
+                                                {'id': 'task:repair', 'status': 'no attempt'},
+                                                {'id': 'acceptance:reviewer', 'status': 'missing'}])
+            # The writer lock is for mutations: summary ignores it, show keeps refusing.
+            with (state / 'writer.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertEqual(json.loads(self.run_cli('summary', run).stdout)['gates'],
+                                 current['gates'])
+                self.assertIn('another orchestrator is mutating this run', self.show(run, ok=False))
+                self.assertIn('another orchestrator is mutating this run',
+                              self.show(run, ok=False))
+            compact = self.call('show', run)
+            self.assertNotIn('tasks', compact)
+            self.assertEqual((compact['stage'], compact['gates'], compact['attempts']),
+                             (current['stage'], current['gates'], current['attempts']))
+            full = self.show(run)
+            self.assertEqual(list(full['tasks']), ['build', 'repair'])
+            self.assertEqual(sorted(full), sorted(json.loads(record_path.read_text())))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, run = self.setup_run(root)
+            state = Path(run['state_root']) / run['run_id']
+            old = json.loads((state / 'run.json').read_text())
+            for key in ('gate_contract', 'test_contract', 'profile_contract', 'receipt_contract'):
+                old.pop(key, None)
+            old['tasks'] = {'build': {'dependencies': [], 'recoveries': 0, 'verified': False,
+                                      'purpose': 'implementation', 'role': 'implementer',
+                                      'attempts': [{'id': 'a' * 32, 'status': 'reported',
+                                                    'report_path': str(state / 'reports' / 'old.json')}]}}
+            (state / 'run.json').write_text(json.dumps(old))
+            result = self.run_cli('summary', run)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            historical = json.loads(result.stdout)
+            # An old schema-1 record has no newer contracts and no trustworthy attempt time:
+            # its gate is reported, and silence is never turned into an aged settlement.
+            self.assertEqual(historical['gates'], [{'id': 'task:build', 'status': 'reported but unverified'}])
+            self.assertEqual(historical['attempts'], [{'task': 'build', 'attempt': 'a' * 32,
+                                                       'report_path': str(state / 'reports' / 'old.json')}])
+
+    def test_compact_receipts_and_summary_stay_within_4kib_on_42_attempts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, run = self.setup_run(root)
+            state = Path(run['state_root']) / run['run_id']
+            self.call('task', {**run, 'task': 'build'})
+            record = json.loads((state / 'run.json').read_text())
+            attempts = [{'id': f'{index:032x}', 'status': 'continued',
+                         'created_at': '2026-01-01T00:00:00+00:00', 'base': record['baseline'],
+                         'resource': {'worktree': str(root / 'worker'), 'branch': 'build',
+                                      'workspace': 'w2', 'pane': 'w2:p1', 'agent': 'build',
+                                      'session': 'fixture'},
+                         'report_path': str(state / 'reports' / f'build-{index}.json')}
+                        for index in range(42)]
+            attempts[-1]['status'] = 'reported'
+            receipts = []
+            for group in ('greeting', 'retention'):
+                for phase in ('before', 'after'):
+                    path = state / 'receipts' / f'{group}-{phase}.json'
+                    path.parent.mkdir(mode=0o700, exist_ok=True)
+                    path.write_text('{}')
+                    receipts.append({'group': group, 'phase': phase, 'path': str(path),
+                                     'returncode': 1 if phase == 'before' else 0,
+                                     'classification': 'assertion-failure' if phase == 'before' else 'passed'})
+            attempts[-1]['runtime_receipts'] = receipts
+            record['tasks']['build']['attempts'] = attempts
+            (state / 'run.json').write_text(json.dumps(record))
+            result = self.run_cli('summary', run)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertLessEqual(len(result.stdout.encode()), 4096)
+            summary = json.loads(result.stdout)
+            # 42 retained attempts, one actionable row: the summary is not a transcript.
+            self.assertEqual([row['attempt'] for row in summary['attempts']], [attempts[-1]['id']])
+            self.assertEqual(summary['attempts'][0]['report_path'], attempts[-1]['report_path'])
+            self.assertEqual(summary['attempts'][0]['receipts'], [entry['path'] for entry in receipts])
+            self.assertEqual(summary['gates'], [{'id': 'task:build', 'status': 'reported but unverified'},
+                                                {'id': 'acceptance:reviewer', 'status': 'missing'}])
+            self.assertEqual([row['id'] for row in self.show(run)['tasks']['build']['attempts']],
+                             [row['id'] for row in attempts])
+            # Mutations project only the changed entity, and keep the history on disk.
+            created = self.run_cli('task', {**run, 'task': 'second'})
+            self.assertEqual(created.returncode, 0, created.stderr)
+            self.assertLessEqual(len(created.stdout.encode()), 4096)
+            receipt = json.loads(created.stdout)
+            self.assertEqual((receipt['run_id'], receipt['command'], receipt['status'], receipt['task']),
+                             (run['run_id'], 'task', 'created', 'second'))
+            self.assertNotIn('tasks', receipt)
+            third = json.loads(self.run_cli('task', {**run, 'task': 'third'}).stdout)
+            self.assertEqual((third['status'], third['task']), ('created', 'third'))
+            checkpoint = self.run_cli('checkpoint', {**run, 'stage': 'build',
+                                                     'evidence': 'fixture checkpoint',
+                                                     'host': {'host': 'herdr', 'session': 'fixture',
+                                                              'pane': 'w1:p1'}})
+            self.assertEqual(checkpoint.returncode, 0, checkpoint.stderr)
+            self.assertLessEqual(len(checkpoint.stdout.encode()), 4096)
+            self.assertEqual(json.loads(checkpoint.stdout),
+                             {'run_id': run['run_id'], 'command': 'checkpoint', 'status': 'build'})
+            self.assertEqual([row['id'] for row in json.loads(self.run_cli('summary', run).stdout)['gates']],
+                             ['task:build', 'task:second', 'task:third', 'acceptance:reviewer'])
+            self.assertEqual(len(self.show(run)['tasks']['build']['attempts']), 42)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload, report = self.provenance_fixture(root)
+            registered = self.run_cli('report', {**payload, 'report': report})
+            self.assertEqual(registered.returncode, 0, registered.stderr)
+            self.assertLessEqual(len(registered.stdout.encode()), 4096)
+            attempt = self.show(payload)['tasks']['build']['attempts'][0]
+            receipt = json.loads(registered.stdout)
+            # Registration is the artifact path plus its status, not the whole record.
+            self.assertEqual((receipt['command'], receipt['status'], receipt['attempt'], receipt['report_path']),
+                             ('report', 'reported', payload['attempt'], attempt['report_path']))
+            followed = self.run_cli('followup', {**payload, 'evidence': 'fixture follow-up'})
+            self.assertEqual(followed.returncode, 0, followed.stderr)
+            self.assertLessEqual(len(followed.stdout.encode()), 4096)
+            receipt = json.loads(followed.stdout)
+            new = self.show(payload)['tasks']['build']['attempts'][-1]
+            self.assertNotEqual(receipt['attempt'], payload['attempt'])
+            self.assertEqual((receipt['command'], receipt['status'], receipt['attempt'], receipt['report_path']),
+                             ('followup', 'ready', new['id'], new['report_path']))
+            self.call('reconcile', {**payload, 'attempt': new['id'], 'observation': {
+                'session': 'fixture', 'resource': new['resource'], 'agent_state': 'idle',
+                'commit': new['base'], 'dispatch': 'uncertain'}})
+            handed = self.run_cli('handoff', {**payload, 'attempt': new['id'],
+                                              'evidence': 'fixture quota refusal before dispatch'})
+            self.assertEqual(handed.returncode, 0, handed.stderr)
+            self.assertLessEqual(len(handed.stdout.encode()), 4096)
+            receipt = json.loads(handed.stdout)
+            last = self.show(payload)['tasks']['build']['attempts'][-1]
+            self.assertEqual((receipt['command'], receipt['status'], receipt['attempt'], receipt['report_path']),
+                             ('handoff', 'ready', last['id'], last['report_path']))
+        # A path that alone eats the budget still reports the applied command, never a retry.
+        with tempfile.TemporaryDirectory() as directory:
+            deep = Path(directory)
+            for _ in range(19):
+                deep = deep / ('x' * 200)
+            deep.mkdir(parents=True)
+            repo, run = self.setup_run(deep)
+            self.call('task', {**run, 'task': 'build'})
+            worktree = deep / 'worker'
+            self.git(repo, 'worktree', 'add', '-q', '-b', 'build', str(worktree), 'main')
+            attempted = self.run_cli('attempt', {**run, 'task': 'build', 'resource': {
+                'worktree': str(worktree), 'branch': 'build', 'workspace': 'w2',
+                'pane': 'w2:p1', 'agent': 'build', 'session': 'fixture'}})
+            self.assertEqual(attempted.returncode, 0, attempted.stderr)
+            self.assertLessEqual(len(attempted.stdout.encode()), 4096)
+            receipt = json.loads(attempted.stdout)
+            self.assertEqual((receipt['command'], receipt['status'], receipt['truncated']),
+                             ('attempt', 'ready', True))
+            self.assertIn('the command was applied', receipt['detail'])
+            self.assertIn('show --full', receipt['detail'])
+            self.assertNotIn('tasks', receipt)
+            self.assertEqual(len(self.show(run)['tasks']['build']['attempts']), 1)
+            self.assertIn('existing attempt requires reconciliation',
+                          self.call('attempt', {**run, 'task': 'build', 'resource': {
+                              'worktree': str(worktree), 'branch': 'build', 'workspace': 'w2',
+                              'pane': 'w2:p1', 'agent': 'build', 'session': 'fixture'}}, ok=False))
+
+    def test_summary_overflow_rejects_without_dropping_gates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, run = self.setup_run(root)
+            names = [f'gate-{index:02d}-' + 'x' * 68 for index in range(55)]
+            for name in names:
+                self.call('task', {**run, 'task': name})
+            refused = self.run_cli('summary', run)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertEqual(refused.stdout, '')
+            self.assertEqual(refused.stderr,
+                             'Error: summary exceeds 4096 bytes; inspect with show --full\n')
+            # The diagnostic is stable and names the full inspection; no partial gate list.
+            self.assertEqual(self.run_cli('summary', run).stderr, refused.stderr)
+            compact = self.run_cli('show', run)
+            self.assertNotEqual(compact.returncode, 0)
+            self.assertEqual(compact.stdout, '')
+            self.assertIn('inspect with show --full', compact.stderr)
+            full = self.show(run)
+            self.assertEqual(list(full['tasks']), names)
+            # The overflow is presentation only: a later mutation still applies exactly once.
+            after = self.run_cli('task', {**run, 'task': 'after-overflow'})
+            self.assertEqual(after.returncode, 0, after.stderr)
+            self.assertLessEqual(len(after.stdout.encode()), 4096)
+            receipt = json.loads(after.stdout)
+            self.assertEqual((receipt['command'], receipt['status'], receipt['task']),
+                             ('task', 'created', 'after-overflow'))
+            self.assertIn('task already exists',
+                          self.call('task', {**run, 'task': 'after-overflow'}, ok=False))
+            second = json.loads(self.run_cli('task', {**run, 'task': 'after-overflow-2'}).stdout)
+            self.assertEqual((second['command'], second['status'], second['task']),
+                             ('task', 'created', 'after-overflow-2'))
+            record = self.show(run)
+            self.assertEqual(len(record['tasks']), len(names) + 2)
+            self.assertEqual([name for name in record['tasks'] if name.startswith('after-overflow')],
+                             ['after-overflow', 'after-overflow-2'])
 
     def record_worktree_trust(self, payload, worktree, harness='codex', method='harness-config',
                               evidence=None):
@@ -513,7 +745,7 @@ class RuntimeTests(unittest.TestCase):
                          'evidence': evidence or f'trust entry observed for {worktree}'})
 
     def trust_attempt(self, payload, harness=None, method='harness-config'):
-        attempt = self.call('show', payload)['tasks'][payload['task']]['attempts'][-1]
+        attempt = self.show(payload)['tasks'][payload['task']]['attempts'][-1]
         self.assertEqual(attempt['id'], payload['attempt'])
         planned = (attempt.get('requested_profile') or {}).get('harness')
         return self.record_worktree_trust(payload, attempt['resource']['worktree'],
@@ -530,7 +762,7 @@ class RuntimeTests(unittest.TestCase):
             self.git(repo, 'worktree', 'add', '-q', '-b', 'deliver-repair', str(other), 'main')
             resource = {'worktree': str(worktree), 'branch': 'deliver-build', 'workspace': 'w2',
                         'pane': 'w2:p1', 'agent': 'delivery-build', 'session': 'fixture'}
-            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource})['tasks']['build']['attempts'][0]
+            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource}, full=True)['tasks']['build']['attempts'][0]
             payload = {**run, 'task': 'build', 'attempt': attempt['id']}
             self.bind_fixture_profile(payload)
             dispatch = {**payload, 'prompt': 'implement'}
@@ -545,17 +777,18 @@ class RuntimeTests(unittest.TestCase):
                                          'trusted_path': str(worktree), 'evidence': ''}, ok=False)
             self.call('worktree-trust', {**payload, 'harness': 'codex', 'method': 'harness-config',
                                          'trusted_path': str(worktree), 'evidence': 'wrong harness'}, ok=False)
-            self.assertNotIn('worktree_trust', self.call('show', run)['tasks']['build'])
+            self.assertNotIn('worktree_trust', self.show(run)['tasks']['build'])
             self.record_worktree_trust(payload, worktree, harness='pi')
             self.call('worktree-trust', {**payload, 'harness': 'pi', 'method': 'harness-config',
                                          'trusted_path': str(worktree), 'evidence': 'again'}, ok=False)
-            trust = self.call('show', run)['tasks']['build']['worktree_trust']
+            trust = self.show(run)['tasks']['build']['worktree_trust']
             self.assertEqual([(row['method'], row['harness'], row['attempt'], row['trusted_path'])
                               for row in trust],
                              [('harness-config', 'pi', attempt['id'], str(worktree.resolve()))])
             repair = self.call('attempt', {**run, 'task': 'repair', 'resource': {
                 'worktree': str(other), 'branch': 'deliver-repair', 'workspace': 'w3',
-                'pane': 'w3:p1', 'agent': 'delivery-repair', 'session': 'fixture'}})['tasks']['repair']['attempts'][0]
+                'pane': 'w3:p1', 'agent': 'delivery-repair', 'session': 'fixture'}},
+                full=True)['tasks']['repair']['attempts'][0]
             repair_payload = {**run, 'task': 'repair', 'attempt': repair['id']}
             self.assertIn('worktree trust', self.call('dispatch-intent', {
                 **repair_payload, 'prompt': 'repair'}, ok=False))
@@ -564,14 +797,14 @@ class RuntimeTests(unittest.TestCase):
             self.record_worktree_trust(repair_payload, other)
             self.call('dispatch-intent', dispatch)
             self.call('dispatch-intent', {**repair_payload, 'prompt': 'repair'})
-            self.assertEqual(self.call('show', run)['tasks']['build']['attempts'][0]['status'],
+            self.assertEqual(self.show(run)['tasks']['build']['attempts'][0]['status'],
                              'dispatch-uncertain')
 
     def test_dispatch_needs_a_planned_profile_before_trust_can_be_recorded(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo, existing = self.setup_run(root)
-            original = self.call('show', existing)
+            original = self.show(existing)
             run = {**existing, 'run_id': self.call('create', {
                 'state_root': str(root / 'state'), 'repo': str(repo), 'base': 'main',
                 'branch': 'draft', 'host': original['host'], 'profiles': {}})['run_id']}
@@ -580,7 +813,8 @@ class RuntimeTests(unittest.TestCase):
             self.git(repo, 'worktree', 'add', '-q', '-b', 'plan', str(worktree), 'main')
             attempt = self.call('attempt', {**run, 'task': 'plan', 'resource': {
                 'worktree': str(worktree), 'branch': 'plan', 'workspace': 'w2',
-                'pane': 'w2:p1', 'agent': 'planner', 'session': 'fixture'}})['tasks']['plan']['attempts'][0]
+                'pane': 'w2:p1', 'agent': 'planner', 'session': 'fixture'}},
+                full=True)['tasks']['plan']['attempts'][0]
             payload = {**run, 'task': 'plan', 'attempt': attempt['id']}
             self.assertIn('planned profile', self.call('worktree-trust', {
                 **payload, 'harness': 'codex', 'method': 'harness-config',
@@ -599,13 +833,13 @@ class RuntimeTests(unittest.TestCase):
                        'workspace': 'w2', 'pane': 'w2:p1', 'agent': 'delivery-build',
                        'session': 'fixture'}
             payload = {**run, 'task': 'build', 'resource': binding}
-            attempt = self.call('attempt', payload)['tasks']['build']['attempts'][0]
+            attempt = self.call('attempt', payload, full=True)['tasks']['build']['attempts'][0]
             dispatch = {**run, 'task': 'build', 'attempt': attempt['id'], 'prompt': 'implement'}
             self.trust_attempt(dispatch)
             self.call('dispatch-intent', dispatch)
             self.call('dispatch-intent', dispatch, ok=False)
             self.call('recover', {**run, 'task': 'build'}, ok=False)
-            self.assertEqual(self.call('show', run)['tasks']['build']['recoveries'], 0)
+            self.assertEqual(self.show(run)['tasks']['build']['recoveries'], 0)
 
     def test_reports_need_matching_attempt_commit_and_independent_verification(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -616,7 +850,7 @@ class RuntimeTests(unittest.TestCase):
             self.git(repo, 'worktree', 'add', '-q', '-b', 'deliver-build', str(worktree), 'main')
             resource = {'worktree': str(worktree), 'branch': 'deliver-build', 'workspace': 'w2',
                         'pane': 'w2:p1', 'agent': 'delivery-build', 'session': 'fixture'}
-            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource})['tasks']['build']['attempts'][0]
+            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource}, full=True)['tasks']['build']['attempts'][0]
             payload = {**run, 'task': 'build', 'attempt': attempt['id'],
                        'herdr_bin': str(self.settled_herdr(root))}
             self.trust_attempt(payload)
@@ -629,10 +863,10 @@ class RuntimeTests(unittest.TestCase):
                       'observed_profile': FIXTURE_PROFILE}
             self.call('report', {**payload, 'report': {**report, 'attempt': 'stale'}}, ok=False)
             self.call('report', {**payload, 'report': report})
-            self.assertFalse(self.call('show', run)['tasks']['build']['verified'])
+            self.assertFalse(self.show(run)['tasks']['build']['verified'])
             self.call('verify', {**payload, 'commit': report['commit'],
                                  'evidence': 'independent fixture check', 'host': resource['session']})
-            self.assertTrue(self.call('show', run)['tasks']['build']['verified'])
+            self.assertTrue(self.show(run)['tasks']['build']['verified'])
             self.assertTrue(Path(attempt['report_path']).is_file())
             self.call('task', {**run, 'task': 'review', 'dependencies': ['build']})
             self.call('attempt', {**run, 'task': 'review', 'resource': {**resource, 'agent': 'review'}})
@@ -648,7 +882,7 @@ class RuntimeTests(unittest.TestCase):
                 self.git(repo, 'worktree', 'add', '-q', '-b', branch, str(worktree), 'main')
                 resource = {'worktree': str(worktree), 'branch': branch, 'workspace': f'w{index+2}',
                             'pane': f'w{index+2}:p1', 'agent': f'build-{index}', 'session': 'fixture'}
-                attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource})['tasks']['build']['attempts'][-1]
+                attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource}, full=True)['tasks']['build']['attempts'][-1]
                 payload = {**run, 'task': 'build', 'attempt': attempt['id']}
                 self.trust_attempt(payload)
                 self.call('dispatch-intent', {**payload, 'prompt': 'build'})
@@ -656,7 +890,7 @@ class RuntimeTests(unittest.TestCase):
                             'commit': attempt['base'], 'dispatch': 'not-submitted'}
                 self.call('reconcile', {**payload, 'observation': evidence})
                 self.call('recover', {**run, 'task': 'build'}, ok=index < 2)
-            self.assertEqual(self.call('show', run)['tasks']['build']['recoveries'], 2)
+            self.assertEqual(self.show(run)['tasks']['build']['recoveries'], 2)
 
     def test_existing_work_and_uncertain_dispatch_cannot_be_recovered(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -667,7 +901,7 @@ class RuntimeTests(unittest.TestCase):
             self.git(repo, 'worktree', 'add', '-q', '-b', 'deliver-build', str(worktree), 'main')
             resource = {'worktree': str(worktree), 'branch': 'deliver-build', 'workspace': 'w2',
                         'pane': 'w2:p1', 'agent': 'build', 'session': 'fixture'}
-            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource})['tasks']['build']['attempts'][0]
+            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource}, full=True)['tasks']['build']['attempts'][0]
             payload = {**run, 'task': 'build', 'attempt': attempt['id']}
             self.trust_attempt(payload)
             self.call('dispatch-intent', {**payload, 'prompt': 'build'})
@@ -688,7 +922,7 @@ class RuntimeTests(unittest.TestCase):
             self.git(repo, 'worktree', 'add', '-q', '-b', 'build', str(worktree), 'main')
             resource = {'worktree': str(worktree), 'branch': 'build', 'workspace': 'w2',
                         'pane': 'w2:p1', 'agent': 'build', 'session': 'fixture'}
-            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource})['tasks']['build']['attempts'][0]
+            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource}, full=True)['tasks']['build']['attempts'][0]
             fake = root / 'herdr'
             fake.write_text('#!/usr/bin/env python3\nimport json,sys\n'
                             'if sys.argv[1:3] == ["agent", "get"]:\n'
@@ -704,7 +938,7 @@ class RuntimeTests(unittest.TestCase):
             payload = {**run, 'task': 'build', 'attempt': attempt['id'], 'prompt': 'build',
                        'herdr_bin': str(fake), 'worker_session': 'worker', 'timeout_ms': 100}
             self.trust_attempt(payload)
-            record = self.call('prompt', payload)
+            record = self.call('prompt', payload, full=True)
             actual = record['tasks']['build']['attempts'][0]
             self.assertEqual(actual['status'], 'observed')
             self.assertEqual(actual['completion_baseline'], 7)
@@ -721,7 +955,7 @@ class RuntimeTests(unittest.TestCase):
                 self.git(repo, 'worktree', 'add', '-q', '-b', 'build', str(worktree), 'main')
                 resource = {'worktree': str(worktree), 'branch': 'build', 'workspace': 'w2',
                             'pane': 'w2:p1', 'agent': 'build', 'session': 'fixture'}
-                attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource})['tasks']['build']['attempts'][0]
+                attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource}, full=True)['tasks']['build']['attempts'][0]
                 fake, prompts = root / 'herdr', root / 'prompts'
                 # Herdr gives up after 5 s; a slow harness starts working only afterwards.
                 fake.write_text('#!/usr/bin/env python3\nimport json,sys,pathlib\n'
@@ -739,7 +973,7 @@ class RuntimeTests(unittest.TestCase):
                 payload = {**run, 'task': 'build', 'attempt': attempt['id'], 'prompt': 'build',
                            'herdr_bin': str(fake), 'worker_session': 'worker', 'timeout_ms': 1500}
                 self.trust_attempt(payload)
-                actual = self.call('prompt', payload)['tasks']['build']['attempts'][0]
+                actual = self.call('prompt', payload, full=True)['tasks']['build']['attempts'][0]
                 self.assertEqual(actual['status'], expected)
                 self.assertEqual(prompts.read_text(), 'x')
 
@@ -752,7 +986,7 @@ class RuntimeTests(unittest.TestCase):
             self.git(repo, 'worktree', 'add', '-q', '-b', 'build', str(worktree), 'main')
             resource = {'worktree': str(worktree), 'branch': 'build', 'workspace': 'w2',
                         'pane': 'w2:p1', 'agent': 'build', 'session': 'fixture'}
-            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource})['tasks']['build']['attempts'][0]
+            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource}, full=True)['tasks']['build']['attempts'][0]
             fake, log = root / 'herdr', root / 'calls.jsonl'
             fake.write_text('#!/usr/bin/env python3\nimport json,sys\nfrom pathlib import Path\n'
                             f'Path({str(log)!r}).open("a").write(json.dumps(sys.argv[1:])+"\\n")\n'
@@ -768,7 +1002,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertIn('not ready', self.call('prompt', payload, ok=False))
             calls = [json.loads(line) for line in log.read_text().splitlines()]
             self.assertEqual([args for args in calls if args[:2] == ['agent', 'prompt']], [])
-            self.assertEqual(self.call('show', run)['tasks']['build']['attempts'][0]['status'], 'ready')
+            self.assertEqual(self.show(run)['tasks']['build']['attempts'][0]['status'], 'ready')
 
     def settled_herdr(self, root, status='done', pane='w2:p1', workspace='w2',
                       session='fixture-worker'):
@@ -790,7 +1024,7 @@ class RuntimeTests(unittest.TestCase):
         self.git(repo, 'worktree', 'add', '-q', '-b', 'build', str(worker), 'main')
         resource = {'worktree': str(worker), 'branch': 'build', 'workspace': 'w2',
                     'pane': 'w2:p1', 'agent': 'build', 'session': 'fixture'}
-        attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource})['tasks']['build']['attempts'][0]
+        attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource}, full=True)['tasks']['build']['attempts'][0]
         payload = {**run, 'task': 'build', 'attempt': attempt['id']}
         self.trust_attempt(payload)
         self.call('dispatch-intent', {**payload, 'prompt': 'build'})
@@ -836,7 +1070,7 @@ class RuntimeTests(unittest.TestCase):
                              'evidence': 'startup', 'availability_verified': True}
             self.call('profile-bind', planned_proof)
             self.call('profile-bind', planned_proof, ok=False)
-            record = self.call('verify', verify)
+            record = self.call('verify', verify, full=True)
             attempt = record['tasks']['build']['attempts'][0]
             self.assertEqual(attempt['profile_proof']['observed_profile'], planned)
             self.assertLessEqual(attempt['created_at'], attempt['dispatched_at'])
@@ -859,7 +1093,7 @@ class RuntimeTests(unittest.TestCase):
             renamed.update(model_name=FIXTURE_PROFILE['model'], reasoning_effort='high',
                            collaboration_mode='default')
             self.assertIn('observed_profile', self.call('report', {**payload, 'report': renamed}, ok=False))
-            self.assertEqual(self.call('show', payload)['tasks']['build']['attempts'][0]['status'],
+            self.assertEqual(self.show(payload)['tasks']['build']['attempts'][0]['status'],
                              'dispatch-uncertain')
             self.call('report', {**payload, 'report': report})
 
@@ -875,7 +1109,7 @@ class RuntimeTests(unittest.TestCase):
                        'evidence': 'startup', 'availability_verified': True})
             verify = {**payload, 'commit': report['commit'], 'host': 'fixture', 'evidence': 'checked'}
             self.assertIn('report effective profile differs', self.call('verify', verify, ok=False))
-            self.assertFalse(self.call('show', payload)['tasks']['build']['verified'])
+            self.assertFalse(self.show(payload)['tasks']['build']['verified'])
 
     def test_quota_switch_creates_a_new_profile_history_entry_with_authority(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -886,7 +1120,8 @@ class RuntimeTests(unittest.TestCase):
             followup = {**payload, 'evidence': 'Quota blocked; user chose replacement',
                         'requested_profile': replacement}
             self.call('followup', followup, ok=False)
-            record = self.call('followup', {**followup, 'profile_authorization': 'User approved quota switch'})
+            record = self.call('followup', {**followup, 'profile_authorization': 'User approved quota switch'},
+                               full=True)
             old, new = record['tasks']['build']['attempts']
             self.assertEqual(old['profile_proof']['observed_profile']['harness'], 'pi')
             self.assertEqual(new['requested_profile'], replacement)
@@ -895,12 +1130,13 @@ class RuntimeTests(unittest.TestCase):
             self.trust_attempt(new_payload, harness='claude')
             self.call('dispatch-intent', {**new_payload, 'prompt': 'continue'})
             self.bind_fixture_profile(new_payload, replacement, 'replacement-worker')
-            actual = self.call('show', payload)['tasks']['build']['attempts']
+            actual = self.show(payload)['tasks']['build']['attempts']
             self.assertEqual(actual[0]['profile_proof'], old['profile_proof'])
             self.assertEqual(actual[1]['profile_proof']['worker_session'], 'replacement-worker')
 
     def runtime_receipt(self, payload, phase, command, ok=True):
-        record = self.call('receipt', {**payload, 'group': 'feature', 'phase': phase, 'command': command}, ok=ok)
+        record = self.call('receipt', {**payload, 'group': 'feature', 'phase': phase,
+                                       'command': command}, ok=ok, full=ok)
         if not ok:
             return record
         entry = record['tasks']['build']['attempts'][-1]['runtime_receipts'][-1]
@@ -940,7 +1176,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(result, {'valid': True, 'sha256': hashlib.sha256(
                 json.dumps(report, sort_keys=True, separators=(',', ':')).encode()).hexdigest()})
             self.assertEqual(state.read_bytes(), before, 'a dry run must not write the run record')
-            attempt = self.call('show', payload)['tasks']['build']['attempts'][0]
+            attempt = self.show(payload)['tasks']['build']['attempts'][0]
             self.assertFalse(Path(attempt['report_path']).exists())
             self.assertNotIn('report_refusal', attempt)
             self.assertEqual(attempt['status'], 'dispatch-uncertain')
@@ -964,14 +1200,14 @@ class RuntimeTests(unittest.TestCase):
                 registered = self.call('report', {**payload, 'report': invalid}, ok=False)
                 self.assertEqual(dry, registered, 'dry run must return the registration finding')
             self.assertEqual(self.call('validate-report', {**payload, 'report': report})['valid'], True)
-            self.assertEqual(self.call('report', {**payload, 'report': report})['tasks']['build']
+            self.assertEqual(self.call('report', {**payload, 'report': report}, full=True)['tasks']['build']
                              ['attempts'][0]['status'], 'reported')
 
     def test_a_registered_report_is_sealed_and_mutation_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             payload, report = self.provenance_fixture(Path(directory), docs_only=True)
             report.update(test_scope='docs-only', test_evidence=[], test_reason='Only Markdown changed')
-            attempt = self.call('report', {**payload, 'report': report})['tasks']['build']['attempts'][0]
+            attempt = self.call('report', {**payload, 'report': report}, full=True)['tasks']['build']['attempts'][0]
             self.assertIn('report_seal', attempt, 'registration must seal the canonical report snapshot')
             seal = attempt['report_seal']
             self.assertEqual(seal['snapshot'], report)
@@ -985,7 +1221,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertIn('report changed after registration', self.call('verify', verify, ok=False))
             self.assertIn('report changed after registration', self.call(
                 'followup', {**payload, 'evidence': 'correction'}, ok=False))
-            self.assertFalse(self.call('show', payload)['tasks']['build']['verified'])
+            self.assertFalse(self.show(payload)['tasks']['build']['verified'])
             path.write_text(json.dumps(report))
             self.call('verify', verify)
 
@@ -993,17 +1229,17 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             payload, report = self.provenance_fixture(root)
-            attempt = self.call('show', payload)['tasks']['build']['attempts'][0]
+            attempt = self.show(payload)['tasks']['build']['attempts'][0]
             Path(attempt['report_path']).write_text(json.dumps(report))
             claimed = {**payload, 'herdr_bin': str(self.settled_herdr(root, status='working')),
                        'settlement': {'state': 'idle'}}
             message = self.call('report', {**claimed, 'report': report}, ok=False)
             self.assertIn('worker is working', message)
-            self.assertNotIn('report_refusal', self.call('show', payload)['tasks']['build']['attempts'][0])
-            self.assertNotIn('report_seal', self.call('show', payload)['tasks']['build']['attempts'][0])
+            self.assertNotIn('report_refusal', self.show(payload)['tasks']['build']['attempts'][0])
+            self.assertNotIn('report_seal', self.show(payload)['tasks']['build']['attempts'][0])
             asynchronous = self.call('report', {
                 **claimed, 'report': report,
-                'asynchronous_contract': 'worker still running; asynchronous report approved in the plan'})
+                'asynchronous_contract': 'worker still running; asynchronous report approved in the plan'}, full=True)
             settlement = asynchronous['tasks']['build']['attempts'][0]['report_settlement']
             self.assertEqual(settlement['asynchronous_contract'],
                              'worker still running; asynchronous report approved in the plan')
@@ -1011,7 +1247,7 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             payload, report = self.provenance_fixture(root)
-            settled = self.call('report', {**payload, 'report': report})
+            settled = self.call('report', {**payload, 'report': report}, full=True)
             observation = settled['tasks']['build']['attempts'][0]['report_settlement']
             self.assertEqual(observation['agent_status'], 'done')
             self.assertEqual(observation['commit'], report['commit'])
@@ -1026,14 +1262,14 @@ class RuntimeTests(unittest.TestCase):
                 'report', {**payload, 'herdr_bin': str(other), 'report': report}, ok=False))
             idle = self.settled_herdr(root, status='idle')
             settled = self.call('report', {**payload, 'herdr_bin': str(idle),
-                                           'settlement_poll_s': 0.01, 'report': report})
+                                           'settlement_poll_s': 0.01, 'report': report}, full=True)
             self.assertEqual(settled['tasks']['build']['attempts'][0]['report_settlement']
                              ['agent_status'], 'idle')
 
     def test_report_will_not_settle_over_background_work_in_the_checkout(self):
         with tempfile.TemporaryDirectory() as directory:
             payload, report = self.provenance_fixture(Path(directory))
-            worktree = Path(self.call('show', payload)['tasks']['build']['attempts'][0]
+            worktree = Path(self.show(payload)['tasks']['build']['attempts'][0]
                             ['resource']['worktree'])
             process = subprocess.Popen(['bash', '-c', 'exec -a pytest-sleeper sleep 5'], cwd=worktree)
             try:
@@ -1053,14 +1289,14 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(dry, registered, 'nonobject findings must match')
                 self.assertIn('report must be a JSON object', dry)
                 self.assertNotIn('Traceback', dry)
-            attempt = self.call('show', payload)['tasks']['build']['attempts'][0]
+            attempt = self.show(payload)['tasks']['build']['attempts'][0]
             self.assertNotIn('report_refusal', attempt, 'nonobjects must not be journaled')
             for checks in ([], None, 'passed'):
                 dry = self.call('validate-report', {**payload, 'report': {**report, 'checks': checks}}, ok=False)
                 registered = self.call('report', {**payload, 'report': {**report, 'checks': checks}}, ok=False)
                 self.assertEqual(dry, registered, 'empty/non-list checks findings must match')
                 self.assertIn('checks must be a nonempty list', dry)
-            refused = self.call('show', payload)['tasks']['build']['attempts'][0]
+            refused = self.show(payload)['tasks']['build']['attempts'][0]
             self.assertEqual(refused['report_refusal']['message'], 'checks must be a nonempty list')
             self.assertEqual(refused['report_refusal']['commit'], report['commit'])
         with tempfile.TemporaryDirectory() as directory:
@@ -1073,27 +1309,27 @@ class RuntimeTests(unittest.TestCase):
             stale = {**report, 'attempt': 'stale'}
             self.assertEqual(self.call('validate-report', {**payload, 'report': stale}, ok=False),
                              self.call('report', {**payload, 'report': stale}, ok=False))
-            attempt = self.call('show', payload)['tasks']['build']['attempts'][0]
+            attempt = self.show(payload)['tasks']['build']['attempts'][0]
             self.assertNotIn('report_refusal', attempt, 'invalid identity or commit must not be journaled')
         with tempfile.TemporaryDirectory() as directory:
             payload, report = self.provenance_fixture(Path(directory))
             zero = {**report, 'test_evidence': [{'id': 7}]}
             self.call('report', {**payload, 'report': zero}, ok=False)
-            attempt = self.call('show', payload)['tasks']['build']['attempts'][0]
+            attempt = self.show(payload)['tasks']['build']['attempts'][0]
             self.assertEqual(attempt['report_refusal']['message'], 'test provenance needs unique group ids')
             self.assertEqual(attempt['report_refusal']['commit'], report['commit'])
 
     def test_report_cannot_register_a_body_that_differs_only_by_canonical_encoding(self):
         with tempfile.TemporaryDirectory() as directory:
             payload, report = self.provenance_fixture(Path(directory))
-            path = Path(self.call('show', payload)['tasks']['build']['attempts'][0]['report_path'])
+            path = Path(self.show(payload)['tasks']['build']['attempts'][0]['report_path'])
             path.write_text(json.dumps({**report, 'checks': [True]}))
             self.assertIn('report is immutable', self.call(
                 'validate-report', {**payload, 'report': {**report, 'checks': [1]}}, ok=False))
             message = self.call('report', {**payload, 'settlement': {'state': 'done'},
                                            'report': {**report, 'checks': [1]}}, ok=False)
             self.assertIn('report is immutable', message)
-            self.assertEqual(self.call('show', payload)['tasks']['build']['attempts'][0]['status'],
+            self.assertEqual(self.show(payload)['tasks']['build']['attempts'][0]['status'],
                              'dispatch-uncertain')
 
     def test_validate_report_does_not_create_a_missing_state_root(self):
@@ -1133,12 +1369,12 @@ class RuntimeTests(unittest.TestCase):
             before_path.write_bytes(original)
             # A well-formed receipt the runtime did not produce claims an exit status nobody observed.
             self.assertIn('runtime receipt command', self.call('verify', {**verify, 'test_results': results}, ok=False))
-            self.assertFalse(self.call('show', payload)['tasks']['build']['verified'])
+            self.assertFalse(self.show(payload)['tasks']['build']['verified'])
             exists = ['sh', '-c', 'test -f feature.py']
             results = [{'id': 'feature', 'before': self.runtime_receipt(payload, 'before', exists),
                         'after': self.runtime_receipt(payload, 'after', exists)}]
             self.call('verify', {**verify, 'test_results': results})
-            self.assertTrue(self.call('show', payload)['tasks']['build']['verified'])
+            self.assertTrue(self.show(payload)['tasks']['build']['verified'])
 
     def test_receipt_command_records_the_exit_status_it_observed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1147,7 +1383,7 @@ class RuntimeTests(unittest.TestCase):
             self.call('report', {**payload, 'report': report})
             # The cited test file is copied in for the before phase, so the base run sees it.
             self.runtime_receipt(payload, 'before', ['sh', '-c', 'test -f test_feature.py || exit 7; test -f feature.py'])
-            entry = self.call('show', payload)['tasks']['build']['attempts'][-1]['runtime_receipts'][-1]
+            entry = self.show(payload)['tasks']['build']['attempts'][-1]['runtime_receipts'][-1]
             self.assertEqual((entry['returncode'], entry['classification']), (1, 'assertion-failure'))
             receipt = json.loads(Path(entry['path']).read_text())
             self.assertEqual(receipt['subject_commit'], report['test_evidence'][0]['subject_commit'])
@@ -1221,7 +1457,7 @@ class RuntimeTests(unittest.TestCase):
             self.git(worker, 'reset', '-q', '--hard', rebased)
             self.call('verify', {**verify, 'commit': report['commit']}, ok=False)
             self.call('verify', verify)
-            self.assertTrue(self.call('show', payload)['tasks']['build']['verified'])
+            self.assertTrue(self.show(payload)['tasks']['build']['verified'])
 
     def test_a_failing_rebased_tip_can_go_back_to_the_worker(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1239,7 +1475,8 @@ class RuntimeTests(unittest.TestCase):
                      '-c', 'commit.gpgsign=false', 'rebase', '-q', onto)
             rebased = self.git(worker, 'rev-parse', 'HEAD')
             self.call('rebased', {**payload, 'onto': onto, 'commit': rebased, 'evidence': 'rebase'})
-            record = self.call('followup', {**payload, 'evidence': 'suite fails on the rebased tip'})
+            record = self.call('followup', {**payload, 'evidence': 'suite fails on the rebased tip'},
+                               full=True)
             self.assertEqual(record['tasks']['build']['attempts'][-1]['base'], rebased)
 
     def orca_rebase_fixture(self, root, contract=1):
@@ -1318,7 +1555,7 @@ class RuntimeTests(unittest.TestCase):
                 self.git(worker, 'reset', '-q', '--hard', rebased)
                 self.call('orca-verify', {**verify, 'commit': report['commit']}, ok=False)
                 self.call('orca-verify', verify)
-                self.assertTrue(self.call('show', run)['orca_jobs']['build']['verified'])
+                self.assertTrue(self.show(run)['orca_jobs']['build']['verified'])
 
     def test_orca_rebase_refuses_a_conflicted_tip(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1335,7 +1572,7 @@ class RuntimeTests(unittest.TestCase):
             self.call('orca-rebased', {**run, 'job': 'build', 'onto': onto,
                                        'commit': report['commit'], 'evidence': 'rebase'}, ok=False)
             self.git(worker, 'rebase', '--abort')
-            self.assertNotIn('rebased', self.call('show', run)['orca_jobs']['build'])
+            self.assertNotIn('rebased', self.show(run)['orca_jobs']['build'])
 
     def test_legacy_records_do_not_require_new_fields_but_validate_opted_in_proof(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1364,7 +1601,7 @@ class RuntimeTests(unittest.TestCase):
             self.git(repo, 'worktree', 'add', '-q', '-b', 'deliver-build', str(worktree), 'main')
             resource = {'worktree': str(worktree), 'branch': 'deliver-build', 'workspace': 'w2',
                         'pane': 'w2:p1', 'agent': 'build', 'session': 'fixture'}
-            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource})['tasks']['build']['attempts'][0]
+            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource}, full=True)['tasks']['build']['attempts'][0]
             fake = root / 'herdr'
             log = root / 'calls.jsonl'
             fake.write_text('#!/usr/bin/env python3\nimport json,sys\nfrom pathlib import Path\n'
@@ -1379,7 +1616,7 @@ class RuntimeTests(unittest.TestCase):
             payload = {**run, 'task': 'build', 'attempt': attempt['id'], 'prompt': 'literal; $(no shell)',
                        'herdr_bin': str(fake), 'worker_session': 'worker-session', 'timeout_ms': 100}
             self.trust_attempt(payload)
-            record = self.call('prompt', payload)
+            record = self.call('prompt', payload, full=True)
             self.assertEqual(record['tasks']['build']['attempts'][0]['status'], 'dispatch-uncertain')
             self.call('prompt', payload, ok=False)
             calls = [json.loads(line) for line in log.read_text().splitlines()]
@@ -1396,7 +1633,7 @@ class RuntimeTests(unittest.TestCase):
             self.git(repo, 'worktree', 'add', '-q', '-b', 'deliver-build', str(worktree), 'main')
             resource = {'worktree': str(worktree), 'branch': 'deliver-build', 'workspace': 'w2',
                         'pane': 'w2:p1', 'agent': 'build', 'session': 'fixture'}
-            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource})['tasks']['build']['attempts'][0]
+            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource}, full=True)['tasks']['build']['attempts'][0]
             payload = {**run, 'task': 'build', 'attempt': attempt['id'],
                        'herdr_bin': str(self.settled_herdr(root))}
             self.trust_attempt(payload)
@@ -1425,7 +1662,7 @@ class RuntimeTests(unittest.TestCase):
             self.git(repo, 'worktree', 'add', '-q', '-b', 'build', str(worktree), 'main')
             resource = {'worktree': str(worktree), 'branch': 'build', 'workspace': 'w2',
                         'pane': 'w2:p1', 'agent': 'build', 'session': 'fixture'}
-            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource})['tasks']['build']['attempts'][0]
+            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource}, full=True)['tasks']['build']['attempts'][0]
             fake, submitted, release = root / 'herdr', root / 'submitted', root / 'release'
             fake.write_text('#!/usr/bin/env python3\nimport json,sys,time\nfrom pathlib import Path\n'
                             'if sys.argv[1:3] == ["agent", "get"]:\n'
@@ -1455,7 +1692,7 @@ class RuntimeTests(unittest.TestCase):
                 process.wait(timeout=10)
                 process.stdout.close()
                 process.stderr.close()
-            self.assertNotIn('other', self.call('show', run)['tasks'])
+            self.assertNotIn('other', self.show(run)['tasks'])
 
     def test_dependency_frontier_and_parallel_limit(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1476,9 +1713,9 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo, run = self.setup_run(root)
-            baseline = self.call('show', run)['baseline']
+            baseline = self.show(run)['baseline']
             build = self.stage_task(root, repo, run, 'build', pane='w2:p1')
-            self.assertEqual(self.call('show', build)['tasks']['build']['attempts'][0]['base'], baseline)
+            self.assertEqual(self.show(build)['tasks']['build']['attempts'][0]['base'], baseline)
             self.seal_task(build)
             self.call('task', {**run, 'task': 'review'})
             worktree, branch = root / 'wt-review', 'b-review'
@@ -1507,7 +1744,7 @@ class RuntimeTests(unittest.TestCase):
                           self.call('attempt', {**review, 'approved_base': 'abcdef0'}, ok=False))
             short = self.git(worktree, 'rev-parse', '--short', 'HEAD')
             self.assertLess(len(short), 40)
-            attempt = self.call('attempt', {**review, 'approved_base': short})
+            attempt = self.call('attempt', {**review, 'approved_base': short}, full=True)
             review_attempt = attempt['tasks']['review']['attempts'][-1]
             self.assertEqual(review_attempt['base'], first)
             payload = {**run, 'task': 'review', 'attempt': review_attempt['id']}
@@ -1520,7 +1757,7 @@ class RuntimeTests(unittest.TestCase):
                                                     'pane': 'w4:p1', 'agent': 'agent-qa'}}
             self.assertIn('worker base differs from approved baseline',
                           self.call('attempt', {**qa, 'approved_base': short}, ok=False))
-            attempt = self.call('attempt', {**qa, 'approved_base': second})
+            attempt = self.call('attempt', {**qa, 'approved_base': second}, full=True)
             qa_base = attempt['tasks']['qa']['attempts'][-1]['base']
             self.assertEqual(qa_base, second)
             self.assertEqual(len(qa_base), 40)
@@ -1559,9 +1796,9 @@ class RuntimeTests(unittest.TestCase):
             self.assertNotIn('dep_reported', refusal)
             self.call('dispatch-intent', {**ready, 'prompt': 'work on dep_none'})
             self.seal_task(ready)
-            attempt = self.call('attempt', dependent_two)
+            attempt = self.call('attempt', dependent_two, full=True)
             self.assertEqual(attempt['tasks']['dependent_two']['attempts'][-1]['base'],
-                             self.call('show', run)['baseline'])
+                             self.show(run)['baseline'])
 
     def test_resource_mutation_intents_require_reconciliation(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1572,14 +1809,14 @@ class RuntimeTests(unittest.TestCase):
             self.call('operation-intent', intent, ok=False)
             self.call('operation-result', {**run, 'operation_id': 'create-build',
                                            'result': {'workspace': 'w2', 'pane': 'w2:p1'}})
-            self.assertEqual(self.call('show', run)['operations']['create-build']['status'], 'observed')
+            self.assertEqual(self.show(run)['operations']['create-build']['status'], 'observed')
 
     def test_resume_checkpoint_records_replacement_without_switching_host(self):
         with tempfile.TemporaryDirectory() as directory:
             _, run = self.setup_run(Path(directory))
             data = {**run, 'stage': 'review', 'evidence': 'revalidated actual caller and repo',
                     'host': {'host': 'herdr', 'session': 'fixture', 'pane': 'w3:p1'}}
-            record = self.call('checkpoint', data)
+            record = self.call('checkpoint', data, full=True)
             self.assertEqual(record['host']['pane'], 'w3:p1')
             self.assertEqual(record['stage'], 'review')
             self.call('checkpoint', {**data, 'host': {**data['host'], 'session': 'another'}}, ok=False)
@@ -1611,7 +1848,7 @@ class RuntimeTests(unittest.TestCase):
         resource = {'worktree': str(worktree), 'branch': branch, 'workspace': pane.split(':')[0],
                     'pane': pane, 'agent': 'agent-' + task, 'session': 'fixture'}
         attempt = self.call('attempt', {**run, 'task': task,
-                                        'resource': resource})['tasks'][task]['attempts'][-1]
+                                        'resource': resource}, full=True)['tasks'][task]['attempts'][-1]
         payload = {**run, 'task': task, 'attempt': attempt['id']}
         self.trust_attempt(payload)
         if dispatch:
@@ -1622,7 +1859,7 @@ class RuntimeTests(unittest.TestCase):
         """An implement-purpose run, whose completion needs no delivery acceptance seal."""
         repo, existing = self.setup_run(root)
         record = self.call('create', {'state_root': str(root / 'state'), 'repo': str(repo),
-                                      'host': self.call('show', existing)['host'],
+                                      'host': self.show(existing)['host'],
                                       'profiles': FIXTURE_PROFILES, 'base': 'main', 'branch': 'main',
                                       'purpose': 'implement', 'approved': {'tickets': 'DLV-33'}})
         return repo, {'state_root': str(root / 'state'), 'run_id': record['run_id']}
@@ -1630,7 +1867,7 @@ class RuntimeTests(unittest.TestCase):
     def seal_task(self, payload, verify=True, checks=None):
         """Bind the profile, report, and independently verify one dispatched attempt."""
         self.bind_fixture_profile(payload)
-        attempt = self.call('show', payload)['tasks'][payload['task']]['attempts'][-1]
+        attempt = self.show(payload)['tasks'][payload['task']]['attempts'][-1]
         report = {'run_id': payload['run_id'], 'task': payload['task'], 'attempt': payload['attempt'],
                   'commit': attempt['base'], 'checks': ['fixture'], 'questions': [],
                   'test_scope': 'none', 'test_evidence': [], 'test_reason': 'No source or test changes',
@@ -1642,11 +1879,11 @@ class RuntimeTests(unittest.TestCase):
             return report
         return self.call('verify', {**payload, 'commit': report['commit'], 'host': 'fixture',
                                     'evidence': checks if checks is not None
-                                    else 'independent fixture check'})
+                                    else 'independent fixture check'}, full=True)
 
     def seal_acceptance(self, payload):
         """Seal an acceptance task with the structured green checks its gate requires."""
-        attempt = self.call('show', payload)['tasks'][payload['task']]['attempts'][-1]
+        attempt = self.show(payload)['tasks'][payload['task']]['attempts'][-1]
         return self.seal_task(payload, checks=[{'command': ['python3', 'tests/test-deliver-runtime.py'],
                                                'exit_code': 0, 'commit': attempt['base']}])
 
@@ -1666,7 +1903,8 @@ class RuntimeTests(unittest.TestCase):
             self.assertIn('s)', error)
             self.call('checkpoint', {**checkpoint, 'acknowledgement': '   '}, ok=False)
             record = self.call('checkpoint', {**checkpoint,
-                                              'acknowledgement': 'the user is answering the review question'})
+                                              'acknowledgement': 'the user is answering the review question'},
+                               full=True)
             acknowledgement = record['evidence'][-1]['settled_acknowledgement']
             self.assertEqual(acknowledgement['reason'], 'the user is answering the review question')
             self.assertEqual((acknowledgement['settled'][0]['task'],
@@ -1683,7 +1921,7 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo, settled_default = self.setup_run(root)
-            self.assertEqual(self.call('show', settled_default)['settled_bound_s'], 300)
+            self.assertEqual(self.show(settled_default)['settled_bound_s'], 300)
             base = {'state_root': str(root / 'state'), 'repo': str(repo), 'base': 'main',
                     'branch': 'main', 'profiles': {},
                     'host': {'host': 'herdr', 'session': 'fixture', 'pane': 'w1:p1'},
@@ -1724,7 +1962,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertIn('reviewer or qa', self.call('task', {**run, 'task': 'bad-acceptance',
                                                                'purpose': 'acceptance'}, ok=False))
             self.seal_task(review, verify=False)
-            commit = self.call('show', review)['tasks']['review-final']['attempts'][-1]['base']
+            commit = self.show(review)['tasks']['review-final']['attempts'][-1]['base']
             verify = {**review, 'commit': commit, 'host': 'fixture'}
             self.assertIn('successful independent checks',
                           self.call('verify', {**verify, 'evidence': 'not structured'}, ok=False))
@@ -1780,7 +2018,7 @@ class RuntimeTests(unittest.TestCase):
                 'coverage': {'task': 'replacement', 'evidence': 'earlier work'}}, ok=False))
             record = self.call('supersede', {
                 **run, 'task': 'old', 'replacement': 'replacement',
-                'coverage': {'task': 'old', 'evidence': 'the replacement rebuilds the same seam'}})
+                'coverage': {'task': 'old', 'evidence': 'the replacement rebuilds the same seam'}}, full=True)
             self.assertEqual(record['tasks']['old']['superseded']['by'], 'replacement')
             self.assertEqual(record['tasks']['replacement']['supersedes'], ['old'])
             ship = {**run, 'stage': 'ship', 'evidence': 'ship checkpoint',
@@ -1836,7 +2074,7 @@ class RuntimeTests(unittest.TestCase):
                                    'next_observation': 'read the build worker report'}}
             self.assertIn('handoff', self.call('continuation-ack', {
                 **handoff, 'handoff': {'owner': 'next session', 'next_observation': ''}}, ok=False))
-            tokens = self.call('continuation-ack', handoff)['continuations']
+            tokens = self.call('continuation-ack', handoff, full=True)['continuations']
             self.assertEqual((tokens['worker-1']['status'], tokens['worker-1']['handoff']['owner']),
                              ('pending', 'next session'))
             # A handoff proves no settlement: complete still refuses until the event is observed.
@@ -1850,7 +2088,7 @@ class RuntimeTests(unittest.TestCase):
             self.call('continuation-ack', {**run, 'continuation_id': 'hosted-1',
                                            'acknowledgement': 'native-wake-up',
                                            'evidence': 'again', 'observed': True}, ok=False)
-            tokens = self.call('checkpoint', complete)['continuations']
+            tokens = self.call('checkpoint', complete, full=True)['continuations']
             self.assertEqual({key: token['status'] for key, token in tokens.items()},
                              {'worker-1': 'acknowledged', 'hosted-1': 'acknowledged'})
 
@@ -1902,7 +2140,7 @@ class RuntimeTests(unittest.TestCase):
                           'host': {'host': 'herdr', 'session': 'fixture', 'pane': 'w1:p1'}}
             # The original failure: a report file written but never registered or verified.
             payload = self.stage_task(root, repo, run, 'build', pane='w2:p1')
-            attempt = self.call('show', run)['tasks']['build']['attempts'][-1]
+            attempt = self.show(run)['tasks']['build']['attempts'][-1]
             Path(attempt['report_path']).write_text(json.dumps({'unregistered': True}))
             old = time.time() - 30
             os.utime(attempt['report_path'], (old, old))
@@ -1920,7 +2158,7 @@ class RuntimeTests(unittest.TestCase):
             error = self.call('checkpoint', checkpoint, ok=False)
             self.assertIn('build/' + attempt['id'], error)
             self.assertIn('second/' + other['attempt'], error)
-            commit = self.call('show', payload)['tasks']['build']['attempts'][-1]['base']
+            commit = self.show(payload)['tasks']['build']['attempts'][-1]['base']
             self.call('verify', {**payload, 'commit': commit, 'host': 'fixture',
                                  'evidence': 'independent fixture check'})
             self.call('followup', {**other, 'evidence': 'the plan answers the second report'})
@@ -1934,7 +2172,7 @@ class RuntimeTests(unittest.TestCase):
             payload = self.attempt_task(root, repo, run, 'qa', pane='w2:p1', dispatch=False)
             self.call('prompt', {**payload, 'prompt': 'run the QA suite', 'worker_session': 'worker',
                                  'herdr_bin': str(self.fake_herdr(root)), 'timeout_ms': 100})
-            self.assertEqual(self.call('show', run)['tasks']['qa']['attempts'][-1]['status'], 'observed')
+            self.assertEqual(self.show(run)['tasks']['qa']['attempts'][-1]['status'], 'observed')
             checkpoint = {**run, 'stage': 'build', 'evidence': 'qa still running',
                           'host': {'host': 'herdr', 'session': 'fixture', 'pane': 'w1:p1'}}
             time.sleep(2.1)
@@ -1992,7 +2230,7 @@ class RuntimeTests(unittest.TestCase):
                 'stage': 'reviewer', 'verdict': 'clean', 'must_fix': 0, 'checks': [{
                     'argv': ['git', 'diff', '--check'], 'exit_code': 0,
                     'commit': record['baseline'], 'output_path': str(output)}]}})
-            seal = self.call('show', run)['orca_jobs']['review']['seal']
+            seal = self.show(run)['orca_jobs']['review']['seal']
             self.assertEqual((seal['purpose'], seal['role']), ('acceptance', 'reviewer'))
             self.assertEqual(seal['checks'][0]['command'], ['git', 'diff', '--check'])
             self.call('checkpoint', {**run, 'stage': 'ship', 'evidence': 'reviewer seal on the tree',
@@ -2071,7 +2309,7 @@ class RuntimeTests(unittest.TestCase):
             self.seal_task(payload)
             self.assertIn('observed event', self.call('continuation-ack', {
                 **ack, 'observed': False}, ok=False))
-            token = self.call('continuation-ack', ack)['continuations']['worker-1']
+            token = self.call('continuation-ack', ack, full=True)['continuations']['worker-1']
             self.assertEqual((token['status'], token['claim']), ('acknowledged', 'observed-settlement'))
             self.assertEqual(token['settlement']['evidence'],
                              'the report file appeared and was registered')
@@ -2085,7 +2323,7 @@ class RuntimeTests(unittest.TestCase):
             repo, run = self.setup_run(root)
             payload = self.stage_task(root, repo, run, 'old', pane='w2:p1')
             self.bind_fixture_profile(payload)
-            attempt = self.call('show', payload)['tasks']['old']['attempts'][-1]
+            attempt = self.show(payload)['tasks']['old']['attempts'][-1]
             report = {'run_id': run['run_id'], 'task': 'old', 'attempt': payload['attempt'],
                       'commit': attempt['base'], 'checks': ['fixture'], 'questions': [],
                       'test_scope': 'none', 'test_evidence': [],
@@ -2104,7 +2342,7 @@ class RuntimeTests(unittest.TestCase):
             repo, existing = self.setup_run(root)
             record = self.call('create', {'state_root': str(root / 'state'), 'repo': str(repo),
                                           'base': 'main', 'branch': 'deliver-unsigned',
-                                          'host': self.call('show', existing)['host'],
+                                          'host': self.show(existing)['host'],
                                           'approved': {'brief': 'fixture', 'plan': 'fixture',
                                                        'seams': ['CLI']}, 'profiles': {}})
             run = {'state_root': str(root / 'state'), 'run_id': record['run_id']}
@@ -2134,7 +2372,7 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo, run = self.setup_run(root)
-            original = self.call('show', run)
+            original = self.show(run)
             record = self.call('create', {'state_root': str(root / 'state'), 'repo': str(repo),
                                          'base': 'main', 'branch': 'deliver-new',
                                          'host': original['host'], 'approved': original['approved'], 'profiles': {}})
@@ -2145,7 +2383,7 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo, existing = self.setup_run(root)
-            original = self.call('show', existing)
+            original = self.show(existing)
             record = self.call('create', {'state_root': str(root / 'state'), 'repo': str(repo),
                                          'base': 'main', 'branch': 'draft',
                                          'host': original['host'], 'profiles': {}})
@@ -2161,7 +2399,7 @@ class RuntimeTests(unittest.TestCase):
             self.call('task', {**run, 'task': 'planner', 'role': 'planner'})
             self.call('attempt', {**run, 'task': 'planner', 'resource': resource})
             result = self.call('approve', {**run, 'approved': original['approved'],
-                                          'evidence': 'user approved brief, plan and seams'})
+                                          'evidence': 'user approved brief, plan and seams'}, full=True)
             self.assertEqual(result['approved']['seams'], ['CLI'])
 
     def test_answered_question_allows_followup_and_keeps_original_report(self):
@@ -2173,7 +2411,7 @@ class RuntimeTests(unittest.TestCase):
             self.git(repo, 'worktree', 'add', '-q', '-b', 'build', str(worktree), 'main')
             resource = {'worktree': str(worktree), 'branch': 'build', 'workspace': 'w2',
                         'pane': 'w2:p1', 'agent': 'build', 'session': 'fixture'}
-            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource})['tasks']['build']['attempts'][0]
+            attempt = self.call('attempt', {**run, 'task': 'build', 'resource': resource}, full=True)['tasks']['build']['attempts'][0]
             payload = {**run, 'task': 'build', 'attempt': attempt['id'],
                        'herdr_bin': str(self.settled_herdr(root))}
             self.trust_attempt(payload)
@@ -2186,7 +2424,7 @@ class RuntimeTests(unittest.TestCase):
             self.call('report', {**payload, 'report': report})
             self.call('verify', {**payload, 'commit': attempt['base'], 'host': 'fixture', 'evidence': 'checked'}, ok=False)
             self.call('followup', {**payload, 'evidence': 'answer from approved plan: name is greeting'})
-            record = self.call('show', run)
+            record = self.show(run)
             followup = record['tasks']['build']['attempts'][-1]
             self.assertNotEqual(followup['id'], attempt['id'])
             self.assertEqual(record['tasks']['build']['recoveries'], 0)
@@ -2225,7 +2463,7 @@ class RuntimeTests(unittest.TestCase):
             payload, report = self.provenance_fixture(root)
             self.assertIn('full commit hashes', self.call('report', {
                 **payload, 'report': self.refused_report(report, payload['attempt'])}, ok=False))
-            record = self.call('show', payload)
+            record = self.show(payload)
             attempt = record['tasks']['build']['attempts'][0]
             self.assertEqual(attempt['status'], 'dispatch-uncertain')
             self.assertIn('report_refusal', attempt, 'a refused report must be recorded on the attempt')
@@ -2233,7 +2471,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertFalse(Path(attempt['report_path']).exists())
             self.assertEqual(record['tasks']['build']['refusals'], 1)
             # No user decision: the refusal itself is the evidence, on the same worker.
-            record = self.call('followup', payload)
+            record = self.call('followup', payload, full=True)
             old, new = record['tasks']['build']['attempts']
             self.assertEqual((old['status'], old['followup_evidence']),
                              ('continued', attempt['report_refusal']['message']))
@@ -2244,7 +2482,7 @@ class RuntimeTests(unittest.TestCase):
             prompt = {**payload, 'attempt': new['id'], 'prompt': 'resend the full test hashes',
                       'herdr_bin': str(self.fake_herdr(root)), 'worker_session': 'worker',
                       'timeout_ms': 100}
-            self.assertEqual(self.call('prompt', prompt)['tasks']['build']['attempts'][-1]['status'],
+            self.assertEqual(self.call('prompt', prompt, full=True)['tasks']['build']['attempts'][-1]['status'],
                              'observed')
 
     def test_an_unknown_test_commit_refusal_returns_to_its_worker_through_followup(self):
@@ -2254,13 +2492,13 @@ class RuntimeTests(unittest.TestCase):
             unknown['test_evidence'][0]['test_commit'] = '0' * 40
             self.assertIn('test provenance commit mismatch',
                           self.call('report', {**payload, 'report': unknown}, ok=False))
-            record = self.call('show', payload)
+            record = self.show(payload)
             attempt = record['tasks']['build']['attempts'][0]
             self.assertEqual(attempt['status'], 'dispatch-uncertain')
             self.assertEqual(attempt['report_refusal']['message'], 'test provenance commit mismatch')
             self.assertFalse(Path(attempt['report_path']).exists())
             self.assertEqual(record['tasks']['build']['refusals'], 1)
-            record = self.call('followup', payload)
+            record = self.call('followup', payload, full=True)
             old, new = record['tasks']['build']['attempts']
             self.assertEqual((old['status'], old['followup_evidence']),
                              ('continued', 'test provenance commit mismatch'))
@@ -2274,7 +2512,7 @@ class RuntimeTests(unittest.TestCase):
             missing['test_evidence'][0]['tests'][0]['path'] = 'test_missing.py'
             self.assertIn('test path missing from the cited test commit',
                           self.call('report', {**payload, 'report': missing}, ok=False))
-            attempt = self.call('show', payload)['tasks']['build']['attempts'][0]
+            attempt = self.show(payload)['tasks']['build']['attempts'][0]
             self.assertEqual(attempt['report_refusal']['message'],
                              'test path missing from the cited test commit')
             self.assertFalse(Path(attempt['report_path']).exists())
@@ -2284,7 +2522,7 @@ class RuntimeTests(unittest.TestCase):
             payload, report = self.provenance_fixture(Path(directory))
             self.assertIn('full commit hashes', self.call('report', {
                 **payload, 'report': self.refused_report(report, payload['attempt'])}, ok=False))
-            record = self.call('report', {**payload, 'report': report})
+            record = self.call('report', {**payload, 'report': report}, full=True)
             attempt = record['tasks']['build']['attempts'][0]
             self.assertEqual(attempt['status'], 'reported')
             self.assertNotIn('report_refusal', attempt)
@@ -2295,12 +2533,12 @@ class RuntimeTests(unittest.TestCase):
             root = Path(directory)
             payload, report = self.provenance_fixture(root)
             fake = self.fake_herdr(root)
-            attempt = self.call('show', payload)['tasks']['build']['attempts'][-1]
+            attempt = self.show(payload)['tasks']['build']['attempts'][-1]
             for refusals in (1, 2):
                 self.call('report', {**payload, 'attempt': attempt['id'],
                                      'report': self.refused_report(report, attempt['id'])}, ok=False)
                 attempt = self.call('followup', {
-                    **payload, 'attempt': attempt['id']})['tasks']['build']['attempts'][-1]
+                    **payload, 'attempt': attempt['id']}, full=True)['tasks']['build']['attempts'][-1]
                 if refusals == 1:
                     self.trust_attempt({**payload, 'attempt': attempt['id']}, harness='pi')
                 self.call('prompt', {**payload, 'attempt': attempt['id'], 'prompt': 'resend',
@@ -2308,7 +2546,7 @@ class RuntimeTests(unittest.TestCase):
                                      'timeout_ms': 100})
             self.call('report', {**payload, 'attempt': attempt['id'],
                                  'report': self.refused_report(report, attempt['id'])}, ok=False)
-            self.assertEqual(self.call('show', payload)['tasks']['build']['refusals'], 3)
+            self.assertEqual(self.show(payload)['tasks']['build']['refusals'], 3)
             self.assertIn('two refused reports per task',
                           self.call('followup', {**payload, 'attempt': attempt['id']}, ok=False))
 
@@ -2321,12 +2559,12 @@ class RuntimeTests(unittest.TestCase):
             unknown['test_evidence'][0]['test_commit'] = '0' * 40
             self.assertIn('test provenance commit mismatch',
                           self.call('report', {**payload, 'report': unknown}, ok=False))
-            record = self.call('show', payload)
+            record = self.show(payload)
             attempt = record['tasks']['build']['attempts'][0]
             self.assertEqual(record['tasks']['build']['refusals'], 1)
             self.assertEqual(attempt['report_refusal']['message'],
                              'test provenance requires full commit hashes')
-            record = self.call('followup', payload)
+            record = self.call('followup', payload, full=True)
             old, new = record['tasks']['build']['attempts']
             self.assertEqual((old['status'], old['followup_evidence'], new['status']),
                              ('continued', 'test provenance requires full commit hashes', 'ready'))
@@ -2339,7 +2577,7 @@ class RuntimeTests(unittest.TestCase):
         self.git(repo, 'worktree', 'add', '-q', '-b', branch, str(worktree), 'main')
         resource = {'worktree': str(worktree), 'branch': branch, 'workspace': pane.split(':')[0],
                     'pane': pane, 'agent': 'build', 'session': 'fixture'}
-        attempt = self.call('attempt', {**run, 'task': task, 'resource': resource})['tasks'][task]['attempts'][0]
+        attempt = self.call('attempt', {**run, 'task': task, 'resource': resource}, full=True)['tasks'][task]['attempts'][0]
         return repo, run, worktree, resource, attempt
 
     def commit_work(self, worktree, name='partial.txt'):
@@ -2367,7 +2605,7 @@ class RuntimeTests(unittest.TestCase):
             self.call('reconcile', {**payload, 'observation': observation})
             self.call('handoff', {**handoff, 'evidence': ''}, ok=False)
             self.call('handoff', {**handoff, 'profile_authorization': ''}, ok=False)
-            record = self.call('handoff', handoff)
+            record = self.call('handoff', handoff, full=True)
             old, new = record['tasks']['build']['attempts']
             self.assertEqual(old['status'], 'handed-off')
             self.assertEqual((new['status'], new['base'], new['previous_attempt']), ('ready', head, old['id']))
@@ -2409,14 +2647,14 @@ class RuntimeTests(unittest.TestCase):
             payload, report = self.provenance_fixture(Path(directory))
             self.assertIn('full commit hashes', self.call('report', {
                 **payload, 'report': self.refused_report(report, payload['attempt'])}, ok=False))
-            attempt = self.call('show', payload)['tasks']['build']['attempts'][0]
+            attempt = self.show(payload)['tasks']['build']['attempts'][0]
             self.call('reconcile', {**payload, 'observation': {
                 'session': 'fixture', 'resource': attempt['resource'], 'agent_state': 'idle',
                 'commit': report['commit'], 'dispatch': 'uncertain'}})
             self.assertIn('followup', self.call('handoff', {
                 **payload, 'evidence': 'agy quota exhausted; move the refused work to another worker'},
                 ok=False))
-            record = self.call('followup', payload)
+            record = self.call('followup', payload, full=True)
             old, new = record['tasks']['build']['attempts']
             self.assertEqual((old['status'], 'handoff' in old, new['status'], new['previous_attempt']),
                              ('continued', False, 'ready', old['id']))
@@ -2432,7 +2670,7 @@ class RuntimeTests(unittest.TestCase):
             self.call('attempt', {**run, 'task': 'proofs', 'resource': resource}, ok=False)
             self.call('abandon', {**run, 'task': 'build', 'evidence': 'proofs blocked'}, ok=False)
             record = self.call('abandon', {**run, 'task': 'build', 'evidence': 'proofs blocked',
-                                           'user_decision': 'user chose to skip the proofs'})
+                                           'user_decision': 'user chose to skip the proofs'}, full=True)
             self.assertEqual(record['tasks']['build']['abandoned']['user_decision'], 'user chose to skip the proofs')
             self.assertEqual(record['tasks']['build']['attempts'][-1]['status'], 'abandoned')
             self.assertFalse(record['tasks']['build']['verified'])
@@ -2459,7 +2697,7 @@ class RuntimeTests(unittest.TestCase):
             self.call('checkpoint', {**moved, 'session_change': {**proof, 'user_confirmation': ''}}, ok=False)
             self.call('checkpoint', {**moved, 'host': {**moved['host'], 'host': 'paseo'},
                                      'session_change': proof}, ok=False)
-            record = self.call('checkpoint', {**moved, 'session_change': proof})
+            record = self.call('checkpoint', {**moved, 'session_change': proof}, full=True)
             self.assertEqual(record['host']['session'], 'restarted')
             self.assertEqual(record['previous_sessions'], ['fixture'])
             self.assertEqual(record['evidence'][-1]['session_change'], proof)
@@ -2549,7 +2787,7 @@ class RuntimeTests(unittest.TestCase):
         Path(attempt['report_path']).write_text('{}')
         result = self.call('wait', payload)
         self.assertEqual(result['state'], 'reported')
-        self.assertEqual(self.call('show', run)['tasks']['build']['attempts'][0]['status'], 'ready')
+        self.assertEqual(self.show(run)['tasks']['build']['attempts'][0]['status'], 'ready')
 
     def test_wait_does_not_settle_on_a_single_idle_sample(self):
         # A pane flaps to idle between model turns: one idle sample is not a settlement.
@@ -2571,7 +2809,7 @@ class RuntimeTests(unittest.TestCase):
         self.call('wait', payload)
         self.call('wait', payload)
         self.assertIn('wait budget exhausted', self.call('wait', payload, ok=False))
-        self.assertEqual(self.call('show', run)['tasks']['build']['attempts'][0]['waits'], 2)
+        self.assertEqual(self.show(run)['tasks']['build']['attempts'][0]['waits'], 2)
 
     def test_one_wait_call_holds_until_background_work_settles(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2602,7 +2840,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(result['tail_truncated'])
         _, _, _, _, payload = self.wait_fixture('x' * 5000)
         result = self.call('wait', payload)
-        self.assertEqual(len(result['tail']), 4000)
+        self.assertLessEqual(len(result['tail']), 4000)
+        self.assertTrue(result['tail'])
         self.assertTrue(result['tail_truncated'])
         _, _, _, _, payload = self.wait_fixture(pane, tail_lines=0)
         self.assertNotIn('tail', self.call('wait', payload))
@@ -2618,6 +2857,31 @@ class RuntimeTests(unittest.TestCase):
         _, _, _, _, payload = self.wait_fixture(pane)
         for invalid in (201, -1, True, '40'):
             self.call('wait', {**payload, 'tail_lines': invalid}, ok=False)
+
+    def test_wait_bounds_serialized_output(self):
+        # A multibyte tail escapes to six bytes per character in JSON, so the 4000
+        # character cap alone can blow the serialized budget.
+        pane = 'é' * 3000
+        _, run, _, _, payload = self.wait_fixture(pane, status='idle')
+        attempt = self.show(payload)['tasks']['build']['attempts'][0]
+        first = self.run_cli('wait', {**payload, 'timeout_s': 10})
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertLessEqual(len(first.stdout.encode()), 4096)
+        receipt = json.loads(first.stdout)
+        self.assertEqual((receipt['state'], receipt['agent_status']), ('settled-no-report', 'idle'))
+        self.assertEqual(receipt['report_path'], attempt['report_path'])
+        self.assertTrue(receipt['truncated'])
+        self.assertTrue(receipt['tail_truncated'])
+        self.assertTrue(pane.startswith(receipt['tail']))
+        self.assertEqual(set(receipt['tail']), {'é'})
+        # The second read of the same attempt replays the bounded receipt, not a poll loop.
+        second = self.run_cli('wait', {**payload, 'timeout_s': 10})
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertLessEqual(len(second.stdout.encode()), 4096)
+        replay = json.loads(second.stdout)
+        self.assertEqual((replay['state'], replay['report_path'], replay['truncated']),
+                         (receipt['state'], receipt['report_path'], True))
+        self.assertEqual(self.show(payload)['tasks']['build']['attempts'][0]['waits'], 2)
 
 
 if __name__ == '__main__':
