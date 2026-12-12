@@ -20,7 +20,7 @@ deliver add a small parity helper:
   opening a PR or merging. Skip optional live-environment QA for this task.
 ```
 
-Answer any remaining brief questions and approve the plan. The expected result is the helper, its tests, and a report naming the branch, commit and verification results. Repository rules may require additional checks or documentation.
+Answer any remaining brief questions. The expected result is the helper, its tests, and a report naming the branch, commit and verification results. Repository rules may require additional checks or documentation.
 
 ## 3. Check the result
 

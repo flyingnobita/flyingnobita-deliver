@@ -64,7 +64,7 @@ You need [Herdr](https://github.com/herdrdev/herdr), an installed and authentica
    deliver <describe one small change>; keep landing = "leave"
    ```
 
-4. Answer the brief questions and approve the plan. At completion, inspect the reported branch and test results. With `landing = "leave"`, the run ends with a committed local branch, without pushing, opening a PR or merging.
+4. Answer the brief questions. At completion, inspect the reported branch, the slices and seams built, and the test results. With `landing = "leave"`, the run ends with a committed local branch, without pushing, opening a PR or merging.
 
 </details>
 
@@ -94,7 +94,7 @@ You need [Orca](https://www.onorca.dev), an installed and authenticated Codex CL
    deliver <describe one small change>; keep landing = "leave"
    ```
 
-4. Answer the brief questions and approve the plan. At completion, inspect the reported branch and test results. The run does not push, open a PR or merge with `landing = "leave"`.
+4. Answer the brief questions. At completion, inspect the reported branch, the slices and seams built, and the test results. The run does not push, open a PR or merge with `landing = "leave"`.
 
 </details>
 
@@ -130,7 +130,7 @@ You need [Paseo](https://github.com/getpaseo/paseo) with its daemon running, an 
    deliver <describe one small change>; keep landing = "leave"
    ```
 
-   Answer the brief questions and approve the plan. At completion, inspect the reported branch and test results. The run does not push, open a PR or merge with `landing = "leave"`.
+   Answer the brief questions. At completion, inspect the reported branch, the slices and seams built, and the test results. The run does not push, open a PR or merge with `landing = "leave"`.
 
 </details>
 
@@ -215,7 +215,7 @@ deliver https://github.com/owner/repo/issues/42
 deliver add a --dry-run flag to the sync command
 ```
 
-It asks you questions about the brief, waits for you to approve a plan, then builds, reviews and ships. You get a report at the end.
+It asks you questions about the brief, then plans, builds, reviews and ships. You get a report at the end.
 
 ## Prerequisites
 
@@ -236,14 +236,14 @@ It asks you questions about the brief, waits for you to approve a plan, then bui
 1. Intake: turn the input into a brief.
 2. Setup: create the workspace and record a baseline.
 3. Grilling: settle every open question with you.
-4. Plan: the planner proposes slices and you approve them.
+4. Plan: the planner proposes slices and seams, and the orchestrator checks them against the code and brief.
 5. Build: the implementer builds each slice test-first.
 6. Review: the reviewer checks standards and spec until clean.
 7. QA: test the change in a live environment, if you asked for it.
 8. Ship: merge directly, or open a PR on an upstream repo.
 9. Report: summarize the evidence and update the issue tracker.
 
-The run stops for you at the grilling round, plan approval, any scope change, steps only you can do (credentials, CI secrets), and the PR draft for an upstream repo. Everything else runs unattended.
+The run stops for you at the grilling round, any scope change, steps only you can do (credentials, CI secrets), and the PR draft for an upstream repo. Everything else runs unattended.
 
 The orchestrator doesn't trust agent reports. It reruns the tests, confirms new tests fail on the base commit, runs the linters and checks review findings itself.
 

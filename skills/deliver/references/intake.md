@@ -52,7 +52,7 @@ preview work starts once shipping has begun.
 - **Single unit**: an issue, a description, or one ticket.
 - **Ticket graph**: two or more tickets with blocking edges, or a spec whose tickets exist. Use the concurrency resolved by [configuration.md](configuration.md) (default 3).
 
-A spec without tickets is a single unit when it fits one plan; otherwise propose a ticket breakdown at the plan stop. The plan stop can also turn a single unit into a ticket graph when its parts are independent and substantial.
+A spec without tickets is a single unit when it fits one plan; otherwise propose a ticket breakdown during the plan stage. The plan stage can also turn a single unit into a ticket graph when its parts are independent and substantial, confirmed by the orchestrator against the brief and code without a user stop unless it changes scope.
 
 Work too large for one run (a breakdown beyond what one orchestrator session can hold, or open decisions that need their own investigation) gets a suggestion at the grilling stop: map it first with `/wayfinder` (or `/mattpocock-wayfinder`), which only the user can start, then deliver its tickets.
 
