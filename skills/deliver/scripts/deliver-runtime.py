@@ -851,13 +851,8 @@ def is_aged(record, attempt):
     return age is not None and age > record.get('settled_bound_s', SETTLED_BOUND_S)
 
 
-def require_settled_processed(record, data, exclude=None):
-    """Refuse unrelated advancement while an attempt sat settled past the run's bound.
-
-    The command's own attempt is excluded, so draining an aged report or
-    reconciling an uncertain attempt never needs an acknowledgement. An explicit
-    reason is the only override; the caller journals it in the run evidence.
-    """
+def settled_settlements(record, exclude=None):
+    """Every aged, unprocessed settlement a checkpoint refusal would name."""
     bound = record.get('settled_bound_s', SETTLED_BOUND_S)
     stale = []
     for task_id, task in record['tasks'].items():
@@ -868,8 +863,20 @@ def require_settled_processed(record, data, exclude=None):
             if age is not None and age > bound and (task_id, attempt['id']) != exclude:
                 stale.append({'task': task_id, 'attempt': attempt['id'],
                               'status': attempt['status'], 'age_s': age})
+    return stale
+
+
+def require_settled_processed(record, data, exclude=None):
+    """Refuse unrelated advancement while an attempt sat settled past the run's bound.
+
+    The command's own attempt is excluded, so draining an aged report or
+    reconciling an uncertain attempt never needs an acknowledgement. An explicit
+    reason is the only override; the caller journals it in the run evidence.
+    """
+    stale = settled_settlements(record, exclude)
     if not stale:
         return None
+    bound = record.get('settled_bound_s', SETTLED_BOUND_S)
     named = ', '.join(f"{row['task']}/{row['attempt']} {row['status']} {row['age_s']}s" for row in stale)
     reason = data.get('acknowledgement')
     require(isinstance(reason, str) and reason.strip(),
@@ -987,15 +994,17 @@ def acceptance_gates(record):
     """The reviewer/QA gates require_final_tree applies, listed only while they are open."""
     if record.get('purpose', 'delivery') != 'delivery' or gate_contract(record) < GATE_CONTRACT:
         return []
+    roles = ['reviewer']
+    if (record.get('approved') or {}).get('qa'):
+        roles.append('qa')
     try:
         tree, _ = final_tree(record)
     except ValueError:
-        return [{'id': 'acceptance:reviewer', 'status': 'integration branch missing'}]
+        return [{'id': 'acceptance:' + role, 'status': 'integration branch missing'}
+                for role in roles]
     seals = acceptance_seals(record)
     open_gates = []
-    for role in ('reviewer', 'qa'):
-        if role == 'qa' and not (record.get('approved') or {}).get('qa'):
-            continue
+    for role in roles:
         if any(seal['tree'] == tree and seal['role'] == role for seal in seals):
             continue
         other = any(seal['role'] == role for seal in seals)
@@ -1018,9 +1027,6 @@ def summary_of(record, snapshot):
             if paths:
                 row['receipts'] = paths
             attempts.append(row)
-            if is_aged(record, attempt):
-                gates.append({'id': 'settled:' + task_id + '/' + attempt['id'],
-                              'status': f"{attempt['status']} {settled_age(record, attempt)}s"})
     for job_id, job in (record.get('orca_jobs') or {}).items():
         if resolved_job(job):
             continue
@@ -1033,6 +1039,9 @@ def summary_of(record, snapshot):
     for token_id, token in (record.get('continuations') or {}).items():
         if token['status'] == 'pending':
             gates.append({'id': 'continuation:' + token_id, 'status': 'pending'})
+    for row in settled_settlements(record):
+        gates.append({'id': 'settled:' + row['task'] + '/' + row['attempt'],
+                      'status': f"{row['status']} {row['age_s']}s"})
     gates += acceptance_gates(record)
     summary = {'run_id': record['run_id'], 'stage': record.get('stage', 'unknown'),
                'snapshot': snapshot, 'attempts': attempts}
@@ -1686,11 +1695,16 @@ def bounded_wait(receipt):
     if receipt.get('busy'):
         # Command lines are operator-controlled; the PID still identifies the process.
         receipt['busy'] = [{'pid': row['pid']} for row in receipt['busy']]
-    while receipt.get('tail') and stdout_size(receipt) > STDOUT_LIMIT:
-        receipt['tail'] = receipt['tail'][:len(receipt['tail']) * 3 // 4]
-        receipt['tail_truncated'] = True
+    # Keep the newest bytes: the final lines carry the failure or last worker status.
+    for field in ('tail', 'tail_error'):
+        while receipt.get(field) and stdout_size(receipt) > STDOUT_LIMIT:
+            text = receipt[field]
+            keep = len(text) * 3 // 4
+            receipt[field] = text[len(text) - keep:]
+            receipt['tail_truncated'] = True
     if stdout_size(receipt) > STDOUT_LIMIT:
         receipt.pop('tail', None)
+        receipt.pop('tail_error', None)
         receipt['tail_truncated'] = True
     while receipt.get('busy') and stdout_size(receipt) > STDOUT_LIMIT:
         receipt['busy'].pop()
@@ -1772,7 +1786,7 @@ def wait(data):
         time.sleep(poll)
 
 
-RECEIPT_STATUS = {'task': 'created', 'approve': 'approved', 'abandon': 'abandoned',
+RECEIPT_STATUS = {'task': 'created', 'create': 'created', 'approve': 'approved', 'abandon': 'abandoned',
                   'supersede': 'superseded', 'worktree-trust': 'trusted',
                   'profile-bind': 'bound', 'reconcile': 'reconciled',
                   'cleanup-check': 'checked', 'rebased': 'rebased', 'receipt': 'recorded'}
@@ -1782,6 +1796,9 @@ def mutation_receipt(command, record, data):
     """The entity one mutating command changed: its IDs and paths, not the run record."""
     receipt = {'run_id': record['run_id'], 'command': command,
                'status': RECEIPT_STATUS.get(command, 'applied')}
+    if command == 'create':
+        receipt.update(repo=record['repo'], common_dir=record['common_dir'],
+                       branch=record['branch'], baseline=record['baseline'])
     task = record['tasks'].get(data.get('task')) if isinstance(data.get('task'), str) else None
     if task is not None:
         receipt['task'] = data['task']
@@ -1987,11 +2004,13 @@ def main():
                   'summary': summary}
     if command in standalone:
         result = standalone[command](data)
+        if command == 'create' and not full:
+            result = bounded_receipt(command, mutation_receipt(command, result, data))
     else:
         result = run_command(command, data, full)
         if command != 'show' and not full:
             result = bounded_receipt(command, result)
-    if command in ('show', 'summary') and not full:
+    if command == 'summary' or (command == 'show' and not full):
         require_bounded(command, result)
     print(json.dumps(result))
 

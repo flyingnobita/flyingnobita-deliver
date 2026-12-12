@@ -63,8 +63,9 @@ Save brief, plan, approvals and reports beside it, outside project commits.
 For a delivery, use `approve` only after actual brief/plan/seam approval. `checkpoint` records
 stage/evidence; `show` reads a compact view of it and `show --full` recovers the
 whole record. A mutating command returns a compact receipt — `run_id`,
-`command`, `status` and the changed job's ID and report path — so pass `--full`
-when you need the record. The helper records evidence supplied by the
+`command`, `status` and the changed job's ID, plus its report path once one is
+recorded — so pass `--full` when you need the record. Early intents and receipts
+carry the job ID and status only. The helper records evidence supplied by the
 coordinator; it neither validates native authority nor runs tests for you.
 
 For resource mutations use `operation-intent` before the native command and
