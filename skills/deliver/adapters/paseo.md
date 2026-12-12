@@ -38,7 +38,12 @@ dispatch, create a private run directory outside the workspaces,
 - `<ticket>-verify.md`: the orchestrator's commands, output paths and result.
 
 These replace `create`/`approve`, `report`, `rebased`, `verify` and
-`checkpoint`. Retain the directory after cleanup.
+`checkpoint`. Retain the directory after cleanup. `<ticket>-report.md`
+separates genuine blocking questions from informational notes
+([contract](../references/pipeline.md#worker-questions-and-notes)). For a
+`live-deploy` run, record the publication payload, exact merged commit, user
+deploy authorization, target checks and tracker read-back in `run.md`, matching
+the runtime's [stage gates](../references/run-record.md#stage-gates).
 
 Paseo has no runtime gate, so the run note carries the equivalent record. Append
 `continuation` entries with a unique id, `owner`, `next_observation`,

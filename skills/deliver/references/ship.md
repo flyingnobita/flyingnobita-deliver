@@ -36,7 +36,14 @@ that ships; a tracker commit after the seals forces another review and QA.
 Record `approved.landing_ref` (the destination ref, such as `refs/heads/main`)
 before deleting the work branch, or the `complete` checkpoint refuses.
 
-1. The work is already committed: rules and docs after the plan check, the implementation and review fixes by the implementer role. Commit any remaining owned change following repository commit rules (or a configured custom commit skill), which reads the repo's message style and changelog rules. Reference the issue in a footer when one exists (`Fixes #N`).
+A run approved with `completion_scope: "live-deploy"` holds publication
+references and tracker closure until the merged target revision is deployed:
+use `Refs #N` / `Part of #N` everywhere instead of `Fixes/Closes/Resolves #N`,
+leave tickets open through merge, and follow [Live deploy](#live-deploy).
+A `code-only` run (and a historical run without a scope) keeps `Fixes #N` and
+closes tickets as before.
+
+1. The work is already committed: rules and docs after the plan check, the implementation and review fixes by the implementer role. Commit any remaining owned change following repository commit rules (or a configured custom commit skill), which reads the repo's message style and changelog rules. Reference the issue in a footer when one exists (`Fixes #N` for `code-only`; `Refs #N` for `live-deploy`).
 2. Write the PR title and body with `pr` (or `mattpocock-pr`). Where the repo has a PR template, fill the template and fold the summary and evidence into it. Include the mention-in-PR review findings and any alternative the user asked to offer.
 
 ## Direct repo
@@ -53,6 +60,70 @@ The repo's `AGENTS.md` merge rule or explicit session approval authorizes mergin
 8. Recheck `git diff --quiet <branch> <default>` immediately before deleting the local work branch with `git branch -D <branch>`; a differing tree blocks. `-d` refuses a branch squash-merged without ancestry.
 
 Done when the local default branch equals the remote merged commit and, for a created workspace, no workspace or work branch remains locally or on the remote; a reused workspace and its branch are kept and named instead.
+
+## Live deploy
+
+Only for a `live-deploy` run; `code-only` and historical runs ship as above.
+The runtime records and validates evidence; it never publishes, deploys or
+writes to the tracker.
+
+1. Before pushing, run `deliver-runtime publication-check` with `head` (the
+   final branch commit), the exact `pr_title`, `pr_body`, the exact
+   `merge_message` and every affected `issues` number. The runtime derives the
+   outgoing commit messages from `baseline..head`; a supplied
+   `commit_messages` list is checked against them, never trusted on its own.
+   Use `dry_run: true` first. A GitHub closing reference
+   (`Fixes/Closes/Resolves #N` or an issue URL) in any of those texts is
+   refused, and each listed issue needs a nonclosing reference. This is the
+   push authorization preflight, separate from the post-merge checkpoint
+   below: re-run it whenever the head or any text changes, including a PR that
+   rolls over to a later head.
+2. Push, open the PR and merge as above, then record `approved.landing_ref`.
+   Run `checkpoint` `stage: "ship"` with the exact merged commit
+   (`merged_commit`, including a squash commit) and the revalidated host. The
+   runtime requires the exact published head while the branch exists, the
+   landed commit's tree to equal the checked publication tree, and a landed
+   message equal to the checked `merge_message` (or Git's own `Merge ...`
+   message), then records `deploy.target`; only now may the run surface
+   `Waiting on you - say deploy`. A later destination advance never retargets
+   that record. A retry with the same target keeps an already verified
+   deployment.
+3. On the user's deploy authorization, run `deploy-approve` with the target
+   commit and the user's evidence. Deploy, then run `deploy-verify` with green
+   `{command, exit_code: 0, commit}` checks for that exact target.
+4. Run `tracker-close` with the ticket numbers and evidence: it refuses an
+   unauthorized, unverified, mismatched or stale target and records the
+   authorized write. Write the tracker closure, read it back, and call
+   `tracker-close` again with `read_back`; only that records `status: closed`.
+5. Run `checkpoint` `stage: "complete"`; it shares the verified-target gate.
+
+## Landing after the default branch moved
+
+When the default branch advanced before landing and a rebase is unsuitable
+(`rebased` refuses a `CHANGELOG.md` hunk-context conflict), land the merge
+resolution as its own verified commit:
+
+1. Record the delivery parent `P_branch`, the default-branch parent `P_main`
+   and the combined merge commit `M_merge`.
+2. Start the resolution attempt at `P_main` with `approved_base = P_main`,
+   merge `P_branch` into it and resolve only the expected hunks. Never merge
+   `main` inside an attempt based on `P_branch` or the original baseline: it
+   becomes part of that attempt's diff and tests.
+3. Inspect both comparisons: `git diff P_main..M_merge` shows the delivery and
+   resolution changes without `main`-inherited ones; `git diff P_branch..M_merge`
+   and `git diff-tree --cc M_merge` show the incoming `main` changes and the
+   actual resolution edits (for example `CHANGELOG.md` only).
+4. Carry the delivery branch's `test_evidence` groups and hashes unchanged
+   while the tests are untouched; use `docs-only` or `none` when
+   `P_main..M_merge` changes no test file. Record new provenance for any real
+   non-changelog resolution edit. Re-run the full suite and `receipt(after)`
+   on `M_merge`, then take fresh `reviewer` (`purpose: acceptance`) and, when
+   QA was selected, `qa` acceptance seals covering `M_merge^{tree}` before
+   `ship`/`complete`.
+5. Verify `M_merge` includes the previous delivery tip
+   (`git merge-base --is-ancestor P_branch M_merge`) and fast-forward the run
+   branch to that two-parent commit with `git merge --ff-only M_merge`. The
+   combined commit, not a rewritten branch, is what ships.
 
 ## Upstream repo
 

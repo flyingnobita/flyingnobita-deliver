@@ -22,6 +22,9 @@ Write the brief in the conversation, at most a screen:
 - **Source**: input type and links or paths.
 - **Repo**: path or URL, and direct or upstream if known.
 - **Scope**: what is in, and what is out.
+- **Completion**: `code-only` or `live-deploy`; a live deploy holds tracker
+  closure and `complete` until the merged target revision's deployment is
+  verified.
 - **Acceptance**: observable checks that prove it done.
 - **Preview**: what is activated locally before the ship stage and how its state is restored, or that the user declined one.
 - **Open decisions**: what the grilling round must settle.
