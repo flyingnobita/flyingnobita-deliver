@@ -5,7 +5,11 @@ This follows Matt Pocock's implement workflow (`mattpocock-implement`, `mattpoco
 Roles and their profiles come from the adapter. Every role brief:
 
 - points to the brief, the approved plan, and its seams rather than restating them;
-- asks for a numbered report: what changed, each command run and its result.
+- asks for a numbered report: what changed, each command run and its result;
+- ends that report with the [result block](#result-block): at most five short
+  status lines, each at most 120 characters, then the evidence paths a reader
+  opens to check them; detailed checks, logs and transcripts stay in the
+  retained artifact;
 - names owned and frozen shared files, their current and deferred owners, and the
   extension hooks the ticket can use;
 - distinguishes plan-settled limitations from outstanding acceptance checks;
@@ -20,6 +24,21 @@ Roles and their profiles come from the adapter. Every role brief:
 Done when the worker can identify its shared interfaces, escalation boundary
 and verification commands from the packet's focused pointers without exploring
 the entire plan again. Answer plan-settled ownership questions in the packet.
+
+## Result block
+
+Every role's submission, and every handoff that renders one, ends with a result
+block:
+
+- at most five short status lines, each at most 120 characters;
+- the evidence paths that verify those lines.
+
+No pasted logs, transcripts or full check tables: keep those in the retained
+artifact and quote them as bounded excerpts. The block is a submission and
+rendering contract for the worker and the orchestrator, not a runtime field:
+existing report files keep their format and stay readable. Each adapter's worker
+brief requires it, and [review](review.md) treats a block that breaks it, or a
+status line whose evidence path does not open, as a must-fix finding.
 
 For Herdr's native `report`/`verify` tasks, include the structured
 [test evidence contract](test-evidence.md) in an implementer's brief. Record

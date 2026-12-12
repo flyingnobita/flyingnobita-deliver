@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-13, 2026 - 5:00 AM +08 - Keep delivery-runtime observation cheap: `summary` and a compact `show` read one atomic snapshot without the writer lock inside 4096 bytes of stdout, mutating commands return the changed entity's IDs and paths (`--full` keeps the old whole record), `wait` clips its excerpts to the same budget with an explicit `truncated` signal, and every role report ends with a bounded result block (DLV-39, #43).
+
 - Dec-13, 2026 - 12:20 AM +08 - Track this repository's work in GitHub Issues linked to the Kaneo `DLV` board by default, with a filing recipe in `docs/agents/issue-tracker.md`, and let Deliver take a default tracker from the user's global instructions instead of asking.
 
 - Dec-12, 2026 - 10:22 PM +08 - Accept only a full or abbreviated commit ID as `approved_base` at `attempt`, so a branch or tag name, an unresolvable value and a different commit are refused by name; name each blocking dependency and its state in the `dependencies incomplete` refusal; and define the retro ledger's closed `severity` and `fix_type` sets with the recurrence ladder's `Authority` and `Runtime check` ceilings (DLV-29 #33, DLV-21 #25).

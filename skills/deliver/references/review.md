@@ -29,6 +29,10 @@ is findings plus evidence; worker completion is not a clean-review verdict.
      wrong spec behavior.
    - **Mention:** judgement-call smells, unless a small repair is inside the plan.
    A finding changing scope returns to the user before edits.
+   Each role report's [result block](pipeline.md#result-block) carries at most
+   five status lines of 120 characters, then its evidence paths; a block pasted
+   with logs, longer than that, or a status line whose evidence path does not
+   open is a must-fix finding.
 3. Dispatch all must-fix findings to the implementer as a follow-up. When the
    concurrency limit is reached, close the finished gate task first: verify it,
    or abandon it with `evidence` and the user's recorded decision, because an

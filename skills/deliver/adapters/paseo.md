@@ -32,8 +32,9 @@ dispatch, create a private run directory outside the workspaces,
 - `run.md`: host, repo, target branch and starting SHA, effective implementer
   profile, `max_workers`, claimed tickets and the user's request; append each
   landing, block, abandonment and the final state;
-- `<ticket>-report.md`: the worker's commit, target SHA and one status line per
-  check;
+- `<ticket>-report.md`: the worker's commit, target SHA, one status line per
+  check, and the [result block](../references/pipeline.md#result-block): at most
+  five short status lines, each at most 120 characters, then the evidence paths;
 - `<ticket>-rebase.md`: `onto`, before/after SHAs and the patch-id comparison;
 - `<ticket>-verify.md`: the orchestrator's commands, output paths and result.
 

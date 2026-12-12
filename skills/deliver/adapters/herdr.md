@@ -106,7 +106,7 @@ back to `~/.local/state/flyingnobita-deliver`. Keep state outside checkouts.
 | --- | --- |
 | `create` | `repo`, `base`, `branch`, `host:{host,session,pane}`, `profiles`, optional `concurrency`, `purpose` and purpose-specific `approved` (omit before authorization). An existing branch must match the approved baseline; a new intended branch is recorded without creating it. Returns unique run ID and canonical repo/common Git directory. |
 | `approve` | Purpose-specific `approved` fields from run-record.md and `evidence` of the actual request/approval. Normal delivery uses `{brief,plan,seams}` after the plan stop; never invent approval to start the planner. |
-| `show` | Read persisted decisions, tasks, attempts, reports and evidence. |
+| `show` | Read a compact view: stage, actionable attempts with their report and receipt paths, and unresolved gate IDs with status. It takes the writer lock and refuses while another orchestrator mutates. `summary` reads the same view from one atomic snapshot without the lock and creates no state; both report the snapshot's path, bytes, mtime and read time. Gates come from the ship predicates (tasks, Orca jobs, operations, continuations, aged settlements, reviewer/QA acceptance), so an older record with an unknown observation is reported as it is, never as an aged or passing one. Both stay within 4096 bytes of UTF-8 stdout including the final newline and exit nonzero naming `show --full` rather than truncate a gate list. `show --full` prints the whole record. |
 | `checkpoint` | `stage`, revalidated `host:{host,session,pane}`, `evidence`, optional `acknowledgement` reason. Refuses while a settled attempt is older than the run's `settled_bound_s`; `ship`/`complete` also run the gates in [run-record.md](../references/run-record.md#stage-gates). Record a checkpoint at every stage transition: grilling, plan, build, review, ship, report, with the revalidated host and the stage evidence, so the run record shows the stage at every transition and ends on the final stage rather than `setup`. Records stage and replacement orchestrator while retaining old evidence. A host change is rejected. A session change, such as a restarted orchestrator, needs `session_change:{caller_evidence,user_confirmation}`: Herdr's caller check proving the new session and the user's confirmation. Existing attempts keep working; new attempts must use the new session. Never create a new run only because the session changed. |
 | `task` | Unique `task`, optional `role` (default implementer), `purpose` (`preparation`, `findings`, `implementation` or `acceptance`, default `implementation`), `dependencies` naming already registered tasks. Register the final review as `purpose: acceptance` with role `reviewer`, and QA when it runs as `purpose: acceptance` with role `qa`; neither substitutes for the other. Normal delivery planners can run before plan approval; other roles follow the purpose-specific authorization in run-record.md. |
 | `operation-intent` | Unique `operation_id`, `operation` (`worktree-create`, `agent-start`, `worktree-remove`, `workspace-close`), exact `target` object. Record before the corresponding Herdr mutation. Duplicate IDs fail. |
@@ -129,13 +129,23 @@ back to `~/.local/state/flyingnobita-deliver`. Keep state outside checkouts.
 | `operation-disposition` | `operation_id`, `disposition` (`retained` or `unavailable`) and observed `evidence`, for a cleanup intent whose result cannot be recorded: `worktree-remove`, `workspace-close` or `worker-release`. Other uncertain intents are reconciled, never disposed. |
 | `continuation-open` | `continuation_id`, `kind` (`worker` or `hosted`), `owner` (the current session), `next_observation`, `expected_event`, plus the `task` and `attempt` for a worker token or the `gate` for a hosted one. Open one at every wait. A pending gate is not a user stop. |
 | `continuation-ack` | `continuation_id`, observed settlement `evidence`, and one of: `acknowledgement: native-wake-up` with `observed: true` when the harness delivered the event; `acknowledgement: observed-settlement` with `observed: true` when you observed the settlement by hand without a wake-up; or `acknowledgement: continuation-handoff` with `handoff:{owner,next_observation}` and the `limitation` it replaces, which keeps it pending. A worker token closes only once its bound attempt is `reported` or otherwise processed. `complete` refuses while any token is pending. |
-| `wait` | `task`, `attempt`, optional `timeout_s` (at most 600, default 300), `poll_s`, `busy_pattern`, `tail_lines` (at most 200, default 40; 0 disables). Records `waits` on the attempt and refuses a third call with the attempt budget spent, so chained polling has no path. One call holds until `reported`, `blocked`, `exited` or two consecutive idle samples with no background work (`settled-no-report`), and keeps waiting while a matching process such as a test still runs in the worktree; only the deadline returns `background-running` or `timeout`. A `reported` receipt means the report file exists: it is discovery, not settlement, and registration still takes its own fresh native observation, so the orchestrator never resubmits to obtain one. Returns `state`, `agent_status`, `busy`, `report_path` and the last `tail_lines` lines of the pane, at most 4000 characters, as `tail`, with `tail_truncated` when the pane held more lines than that or the character cap clipped it (a failed read returns `tail_error` instead); the tail read stays inside the wait deadline. Never matches its own process. When a wait ends without a settlement you can observe, open a continuation token for it instead of ending the turn. `herdr_bin` is a test-boundary override. |
+| `wait` | `task`, `attempt`, optional `timeout_s` (at most 600, default 300), `poll_s`, `busy_pattern`, `tail_lines` (at most 200, default 40; 0 disables). Records `waits` on the attempt and refuses a third call with the attempt budget spent, so chained polling has no path. One call holds until `reported`, `blocked`, `exited` or two consecutive idle samples with no background work (`settled-no-report`), and keeps waiting while a matching process such as a test still runs in the worktree; only the deadline returns `background-running` or `timeout`. A `reported` receipt means the report file exists: it is discovery, not settlement, and registration still takes its own fresh native observation, so the orchestrator never resubmits to obtain one. Returns `state`, `agent_status`, `busy`, `report_path` and the last `tail_lines` lines of the pane as `tail`, capped at 4000 characters and then clipped to keep the receipt within 4096 bytes of JSON with `truncated` set; `tail_truncated` marks a clipped tail (a failed read returns `tail_error` instead); the tail read stays inside the wait deadline. Never matches its own process. When a wait ends without a settlement you can observe, open a continuation token for it instead of ending the turn. `herdr_bin` is a test-boundary override. |
 | `recover` | `task`. Requires exited worker, proven non-submission, unchanged clean baseline and no report. Persists at most two recoveries across restarts. Completed changes require inspection/report/verification instead; ambiguity stops. |
 | `cleanup-check` | `task`, `attempt`, current `observation` equal to resource, `landed` ref. Requires verified task, clean worktree and ancestry or identical landed tree (squash case). Records evidence; removes nothing itself. |
 
 State writes are private, atomic and locked against concurrent writers. Only
 the orchestrator runs state mutations; workers write their own report file and
 may run the read-only `validate-report` on it.
+
+A mutating command returns a compact receipt, not the whole record: `run_id`,
+`command`, `status` and the changed entity's IDs and paths (an attempt and its
+`report_path`, the newest `receipt_path`, or a job, operation or continuation
+ID). A registered report returns `status: reported` with its artifact path;
+`followup` and `handoff` name the new attempt and its report path. A receipt that
+would exceed the byte budget is replaced by a `truncated` receipt whose `detail`
+points at `show --full`; the mutation is already committed, so never retry it on
+that account. Pass `--full` to a mutating command for the previous whole-record
+output.
 Retain state and reports after cleanup with no automatic expiry. Never place
 secrets in prompts, reports or recorded CLI responses.
 
@@ -162,10 +172,11 @@ bound to another source, the worker's report, or a file in the worktree; never
 widen the window. This ceiling narrows the generic Herdr skill's larger read
 example for delivery runs.
 
-On resume, read a compact summary of stage, current attempts, HEADs, profile
-bindings, dispatch/completion state and evidence paths. Read complete reports or
-transcripts only to resolve a named uncertainty. Keep full logs on disk; routine
-updates use bounded output deltas and the last meaningful result. Wait on an
+On resume, read the runtime `summary` for the stage, actionable attempts with
+their report and receipt paths, and unresolved gates; use `show --full` only to
+resolve a named uncertainty, then read complete reports or transcripts. Keep
+full logs on disk; routine updates use bounded output deltas and the last
+meaningful result. Wait on an
 attempt with one runtime `wait` call, not a hand-written polling loop: it holds
 through background work and returns the agent status, busy processes and a
 bounded pane tail, replacing the follow-up `agent get` or `agent read` poll.
@@ -318,9 +329,12 @@ a later record is reconciliation evidence, never proof of prior intent.
    `agent get PANE` and `agent read PANE --source visible --lines 40`, then
    `--source recent --lines 40` for earlier output; never blindly start again.
 3. Give the worker approved decisions, its allowed edits, applicable skill file
-   paths, exact checks and report identity/path. Bound its readable output the
-   same way: one status line per check plus at most 20 lines of failing output,
-   never a pasted log or transcript. For the Claude planner, keep
+   paths, exact checks and report identity/path. Bound the artifact it writes:
+   one status line per check plus at most 20 lines of failing output, never a
+   pasted log or transcript. Require the
+   [result block](../references/pipeline.md#result-block) at the end of its
+   handoff: at most five short status lines, each at most 120 characters, then
+   the evidence paths. For the Claude planner, keep
    `--permission-mode plan` and use its native `~/.claude/plans` output. The
    [plansDirectory setting](https://code.claude.com/docs/en/settings-reference#plansdirectory)
    rejects paths outside the project and falls back to this default; do not
