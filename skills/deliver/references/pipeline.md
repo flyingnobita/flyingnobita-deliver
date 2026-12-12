@@ -21,6 +21,19 @@ Done when the worker can identify its shared interfaces, escalation boundary
 and verification commands from the packet's focused pointers without exploring
 the entire plan again. Answer plan-settled ownership questions in the packet.
 
+## Questions and notes
+
+A report's `questions` list holds only genuine blockers: a non-empty legacy
+string, or an object with `question`/`text`. `validate-report`, `report` and
+`orca-report` refuse an explicitly nonblocking entry (`blocking: false`,
+`nonblocking: true`, `kind: note|info|informational|nonblocking`) and an entry
+whose `decision`/`decision_key`/`settled_decision` names an approved decision
+(`approved` keys, `approved.decisions` or `completion_scope`), including
+`qa: false` for an explicit QA skip. Informational observations go in optional
+`notes` (non-empty strings or `{text|note}` objects); notes never block
+`verify`/`orca-verify`, and Orca carries them into the persisted report. Legacy
+string questions and reports without `notes` keep working.
+
 For Herdr's native `report`/`verify` tasks, include the structured
 [test evidence contract](test-evidence.md) in an implementer's brief. Record
 exact test snapshots and independent before/after receipts; classify guards,
@@ -54,6 +67,7 @@ Start the implementer role. Its brief:
 - name every test group's kind from the [test evidence contract](test-evidence.md), exactly `behavioral`, `guard` or `bootstrap`. A group that tests a new public surface is `bootstrap`, its test imports that surface at module scope, and the plan gives its plan-backed reason: its missing-surface red is bootstrap absence, not a behavioural import error;
 - write its final report file at the attempt's `report_path` and run `validate-report` on it after the final rebase and checks, before reporting; fix every finding, including a missing checks array, non-string ids and an incoherent test snapshot, instead of spending a round trip on a refused report;
 - produce each behavioural group's red on the base subject commit by running only that named test there, with a filtered command whose shape targets one test, such as `python3 -m unittest path.to.TestCase.test_name`, `pytest path::test_name` or `node --test --test-name-pattern '<name>'`; a run of the whole test file counts only when it executed exactly that one test. Record that command with the group and report the group through the [test evidence contract](test-evidence.md);
+- when the default branch moved before landing, use the [two-parent landing route](ship.md#landing-after-the-default-branch-moved) and carry untouched test provenance unchanged;
 - give every stateful command at least one test that starts from empty state (a fresh home, no planted config), and list each file the fixtures plant beside the production code that creates it. A planted file with no producer is missing behaviour, not test setup;
 - give every stateful seam group's test a **second-rewrite variant**: a second pass through the same seam with an adjacent state (the same write repeated, a newer and an older record, or a replayed input), and assert after both passes what the first left and the order or retention limit the seam has. One write proves neither ordering nor retention, and a single-rewrite test can pass on the base while the defect stays;
 - make every runbook or rebuild step it documents runnable from an empty state: no step may depend on state an earlier run left (an existing map key, item or file), and a command it documents is one it has checked would succeed there;

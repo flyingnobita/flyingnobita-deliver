@@ -45,6 +45,13 @@ Every conventionally named changed test must appear in a group. Detection covers
 `*.test.*`, `*.spec.*` and `*.bats`. The orchestrator also checks custom seam
 paths against the approved plan; naming conventions cannot discover every test.
 
+A merge-resolution attempt starts at the default-branch parent with
+`approved_base = P_main`, so `git diff attempt.base..commit` holds only the
+delivery and resolution changes. Carry the delivery branch's group commits and
+hashes unchanged while those tests are untouched; use `docs-only`/`none` when no
+test file changed, and record new provenance for a real non-changelog resolution
+edit. See [the two-parent route](ship.md#landing-after-the-default-branch-moved).
+
 Exceptions remain explicit:
 
 - `kind: "guard"`: give a plan-backed `reason`; the test must pass before and

@@ -103,6 +103,31 @@ A `ship` or `complete` checkpoint also refuses when:
 - `approved.qa` names a QA target and no accepted final-tree `qa` seal exists;
 - the checkpoint is `complete` and a continuation is still pending.
 
+`completion_scope` (`code-only` or `live-deploy`) is recorded by `create` or
+`approve` and preserved by later approvals unless changed explicitly. A record
+without it behaves as code-only. A `live-deploy` run adds:
+
+- a pre-publication gate. `publication-check` validates the exact
+  `pr_title`, `pr_body`, outgoing `commit_messages` (or `baseline..head` when
+  omitted) and `merge_message` for a GitHub closing reference, and requires a
+  nonclosing reference to every named `issues` number. It records the head,
+  tree and payload digest; `dry_run: true` only validates. Re-run it after the
+  head or any text changes.
+- a post-merge stop. The `ship` checkpoint requires that record, takes the
+  exact merged `merged_commit` on the destination (`approved.landing_ref`) and
+  records it as `deploy.target`; it sets
+  `deploy.handoff: "Waiting on you - say deploy"` until verification. Only
+  after this checkpoint is the merge verified for the run. A retry with the
+  same target keeps an already verified deployment.
+- deployment evidence tied to that target. `deploy-approve` records the user's
+  deploy authorization and `deploy-verify` records green
+  `{command, exit_code: 0, commit}` checks for the target commit. `tracker-close`
+  and the `complete` checkpoint refuse a pending, approved-but-unverified,
+  mismatched or stale target (the run branch moved). `tracker-close` first
+  records the authorized write, then reports `status: closed` only with the
+  observed tracker `read_back`. None of these commands deploys, publishes or
+  writes to the tracker.
+
 ## Continuations
 
 A pending worker or hosted gate is not a user stop and not a reason to end a
