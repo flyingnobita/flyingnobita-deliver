@@ -143,6 +143,8 @@ def profiles(data):
     result = {}
     sessions = data.get('opencode_sessions', {})
     require(isinstance(sessions, dict), 'OpenCode session bindings must be an object')
+    agy_worktrees = data.get('agy_worktrees', {})
+    require(isinstance(agy_worktrees, dict), 'agy worktree bindings must be an object')
     roles = set(DELIVERY_ROLES)
     require(all(isinstance(layer, dict) and set(layer) <= roles for layer in layers),
             'unknown delivery role')
@@ -213,6 +215,14 @@ def profiles(data):
             argv = ['--model', model, '--effort', effort]
             argv += (['--dangerously-skip-permissions'] if mode == 'dangerously-skip-permissions'
                      else ['--mode', mode])
+            if role in agy_worktrees:
+                directory = agy_worktrees[role]
+                require(isinstance(directory, str) and Path(directory).is_absolute()
+                        and Path(directory).is_dir(),
+                        'agy worktree directory must exist and be absolute')
+                # One --settings object: a later one would replace this trust entry.
+                argv += ['--settings', json.dumps({'trustedWorkspaces': [str(Path(directory).resolve())]},
+                                                  separators=(',', ':'))]
         else:
             require(effort in ('low', 'medium', 'high', 'xhigh'), 'unsupported Codex effort')
             require(mode in ('full-access', 'auto', 'read-only'), 'unsupported Codex permission mode')
@@ -227,6 +237,8 @@ def profiles(data):
             result[role]['session_request'] = session_request
     require(all(role in result and result[role]['profile']['harness'] == 'opencode' for role in sessions),
             'OpenCode session binding has no matching OpenCode role')
+    require(all(role in result and result[role]['profile']['harness'] == 'agy' for role in agy_worktrees),
+            'agy worktree binding has no matching agy role')
     return result
 
 
