@@ -59,7 +59,8 @@ for implementation; choosing to log a proposal is not that approval.
    - A finding matching a past candidate (same check ID and owning file) is a
      **recurrence**. If that candidate was implemented, its fix did not hold:
      raise its severity one level and step its fix type up the ladder below,
-     and increment its `recurrence` in the ledger. A recurrence still counts
+     and increment `recurrence` on this retro's new candidate entry, leaving
+     the past entry's count as it was recorded. A recurrence still counts
      when it cannot raise either ladder: `Authority` is the top severity and
      `Runtime check` the top fix type, so at `Authority` the severity stays
      `Authority` and the fix type still steps up, and at `Runtime check` the

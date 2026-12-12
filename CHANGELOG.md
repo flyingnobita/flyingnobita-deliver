@@ -1,8 +1,8 @@
 # Changes
 
-- Dec-12, 2026 - 10:22 PM +08 - Resolve `approved_base` to a commit at `attempt`, so a branch, tag or abbreviated SHA naming the worker HEAD is accepted and an unresolvable value is refused by name; name each blocking dependency and its state in the `dependencies incomplete` refusal; and define the retro ledger's closed `severity` and `fix_type` sets with the recurrence ladder's `Authority` and `Runtime check` ceilings (DLV-29 #33, DLV-21 #25).
+- Dec-12, 2026 - 10:22 PM +08 - Accept only a full or abbreviated commit ID as `approved_base` at `attempt`, so a branch or tag name, an unresolvable value and a different commit are refused by name; name each blocking dependency and its state in the `dependencies incomplete` refusal; and define the retro ledger's closed `severity` and `fix_type` sets with the recurrence ladder's `Authority` and `Runtime check` ceilings (DLV-29 #33, DLV-21 #25).
 
-- Dec-12, 2026 - 10:26 PM +08 - Add a repository `AGENTS.md` whose autonomous delivery rule lets agents push, open a pull request and merge a delivery once the full suite, review and any QA pass.
+- Dec-12, 2026 - 10:13 PM +08 - Add a repository `AGENTS.md` whose autonomous delivery rule lets agents push, open a pull request and merge a delivery once the full suite, review and any QA pass.
 
 - Dec-03, 2026 - 08:40 PM +08 - Tighten delivery guidance from the Beszel retro: templated sources are tested and reviewed through their real renderer, runbook steps must run from an empty state, tracker records close before the final seals, the landing ref is recorded before branch deletion, and worker prompts are never shell-expanded.
 
