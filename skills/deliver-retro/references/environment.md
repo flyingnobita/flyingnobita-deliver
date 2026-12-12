@@ -65,6 +65,10 @@ external writes.
 Return candidates and clean/unavailable category results to Deliver Retro.
 Hold presentation for its step 7, where candidates receive the shared severity,
 origin and recurrence treatment and join the multi-agent findings in one report.
+The `E1`-`E7` categories are orthogonal to severity: an environment finding is
+graded on `SKILL.md` step 7's four-level ladder like any coordination finding,
+so a navigation miss can be `Waste` while an unrun check that shipped a defect
+is `Correctness`. There is no category-to-severity mapping.
 
 Done when candidates and coverage results are ready for the combined review,
 without a separate user-facing report.

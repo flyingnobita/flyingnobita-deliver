@@ -42,6 +42,13 @@ choice, then to `implemented` with its `commit`. A later retro sets `held` or
 Edit only the status fields of a past entry; everything else is the record of
 what that retro saw.
 
+`severity` is one of `authority`, `correctness`, `rework` or `waste`: the
+lowercase form of the four levels in `SKILL.md` step 7. `fix_type` is one of
+`runtime-check`, `skill-text`, `profile`, `project-rule` or `dependency`: the
+ladder in `SKILL.md` step 6, strongest first, written kebab-case. Both are
+closed sets. A value outside them is a defect in the entry, not a new level,
+and the retro corrects it rather than carrying it forward.
+
 When the user accepts the final offer to centralize TODOs, also add/update the
 selected candidates' `tracker_refs` with verified URLs or local tracker paths
 and entry IDs. This is a bookkeeping exception to the status-only rule: preserve
