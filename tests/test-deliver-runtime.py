@@ -1472,7 +1472,7 @@ class RuntimeTests(unittest.TestCase):
             self.call('task', {**run, 'task': 'dependent', 'dependencies': ['task0']})
             self.call('attempt', {**run, 'task': 'dependent', 'resource': resource}, ok=False)
 
-    def test_attempt_resolves_approved_base_ref_and_abbreviated_sha(self):
+    def test_attempt_accepts_only_commit_ids_as_approved_base(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo, run = self.setup_run(root)
@@ -1484,17 +1484,20 @@ class RuntimeTests(unittest.TestCase):
             worktree, branch = root / 'wt-review', 'b-review'
             self.git(repo, 'worktree', 'add', '-q', '-b', branch, str(worktree), 'main')
             first = self.commit_work(worktree)
+            self.git(repo, '-c', 'tag.gpgSign=false', 'tag', 'review-base', first)
             resource = {'worktree': str(worktree), 'branch': branch, 'workspace': 'w3',
                         'pane': 'w3:p1', 'agent': 'agent-review', 'session': 'fixture'}
             review = {**run, 'task': 'review', 'resource': resource}
             self.assertIn('worker base differs from approved baseline',
                           self.call('attempt', review, ok=False))
-            for value in ('missing-ref', 12345):
+            # A branch or tag naming the worktree HEAD would pass every time; only a commit ID opens it.
+            for value in (branch, 'review-base', 'main', 12345, 'missing-ref'):
                 refusal = self.call('attempt', {**review, 'approved_base': value}, ok=False)
                 self.assertIn('approved_base', refusal)
                 self.assertNotIn('Traceback', refusal)
-            self.assertIn('worker base differs from approved baseline',
-                          self.call('attempt', {**review, 'approved_base': 'main'}, ok=False))
+            self.assertIn('commit ID', self.call('attempt', {**review, 'approved_base': branch}, ok=False))
+            self.assertIn('does not resolve to a commit',
+                          self.call('attempt', {**review, 'approved_base': 'abcdef0'}, ok=False))
             short = self.git(worktree, 'rev-parse', '--short', 'HEAD')
             self.assertLess(len(short), 40)
             attempt = self.call('attempt', {**review, 'approved_base': short})
@@ -1510,8 +1513,10 @@ class RuntimeTests(unittest.TestCase):
                                                     'pane': 'w4:p1', 'agent': 'agent-qa'}}
             self.assertIn('worker base differs from approved baseline',
                           self.call('attempt', {**qa, 'approved_base': short}, ok=False))
-            attempt = self.call('attempt', {**qa, 'approved_base': branch})
-            self.assertEqual(attempt['tasks']['qa']['attempts'][-1]['base'], second)
+            attempt = self.call('attempt', {**qa, 'approved_base': second})
+            qa_base = attempt['tasks']['qa']['attempts'][-1]['base']
+            self.assertEqual(qa_base, second)
+            self.assertEqual(len(qa_base), 40)
 
     def test_attempt_dependency_refusal_names_blocking_tasks_and_states(self):
         with tempfile.TemporaryDirectory() as directory:

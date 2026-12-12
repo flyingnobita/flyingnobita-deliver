@@ -1179,7 +1179,9 @@ def update_task(command, data, record, directory):
         commit = check_resource(record, resource)
         approved = data.get('approved_base')
         if approved not in (None, ''):
-            require(isinstance(approved, str), 'approved_base must name a ref, tag or commit')
+            # A branch or tag always resolves to the worktree's own HEAD, so only a commit ID is accepted.
+            require(isinstance(approved, str) and re.fullmatch(r'[0-9a-fA-F]{4,64}', approved),
+                    'approved_base must be a commit ID, not a ref')
             try:
                 resolved = git(record['repo'], 'rev-parse', '--verify', approved + '^{commit}')
             except subprocess.CalledProcessError:
