@@ -58,7 +58,13 @@ for implementation; choosing to log a proposal is not that approval.
 6. Turn environment and multi-agent findings into candidates, using the ledger's history:
    - A finding matching a past candidate (same check ID and owning file) is a
      **recurrence**. If that candidate was implemented, its fix did not hold:
-     raise its severity one level and step its fix type up the ladder below.
+     raise its severity one level and step its fix type up the ladder below,
+     and increment `recurrence` on this retro's new candidate entry, leaving
+     the past entry's count as it was recorded. A recurrence still counts
+     when it cannot raise either ladder: `Authority` is the top severity and
+     `Runtime check` the top fix type, so at `Authority` the severity stays
+     `Authority` and the fix type still steps up, and at `Runtime check` the
+     fix type stays `Runtime check`.
    - An implemented past candidate whose measure the new runs satisfy has
      **held**; report it in one line.
 

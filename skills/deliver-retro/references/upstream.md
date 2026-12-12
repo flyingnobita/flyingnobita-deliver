@@ -31,6 +31,16 @@ environment concern without replacing a C/R check.
 
 Done when useful differences or an unavailable comparison are recorded.
 
+## Severity
+
+Upstream defines no severity levels. Its step 4 states only: "Present these
+candidates to the user, in order of severity." Deliver Retro's four-level ladder
+in `SKILL.md` step 7 (`Authority`, `Correctness`, `Rework`, `Waste`) is a local
+extension that satisfies that ordering: it decides the order upstream asks for
+and nothing else about upstream. If a future upstream revision introduces its
+own ladder, record the comparison difference under "Propose an update" below;
+it is not assumed drift, and it does not change step 7 by itself.
+
 ## Propose an update
 
 A difference is a maintenance candidate, not permission to change this skill

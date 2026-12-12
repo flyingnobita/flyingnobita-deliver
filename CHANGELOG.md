@@ -1,5 +1,9 @@
 # Changes
 
+- Dec-12, 2026 - 10:22 PM +08 - Accept only a full or abbreviated commit ID as `approved_base` at `attempt`, so a branch or tag name, an unresolvable value and a different commit are refused by name; name each blocking dependency and its state in the `dependencies incomplete` refusal; and define the retro ledger's closed `severity` and `fix_type` sets with the recurrence ladder's `Authority` and `Runtime check` ceilings (DLV-29 #33, DLV-21 #25).
+
+- Dec-12, 2026 - 10:13 PM +08 - Add a repository `AGENTS.md` whose autonomous delivery rule lets agents push, open a pull request and merge a delivery once the full suite, review and any QA pass.
+
 - Dec-03, 2026 - 08:40 PM +08 - Tighten delivery guidance from the Beszel retro: templated sources are tested and reviewed through their real renderer, runbook steps must run from an empty state, tracker records close before the final seals, the landing ref is recorded before branch deletion, and worker prompts are never shell-expanded.
 
 - Dec-03, 2026 - 08:40 PM +08 - Make the runtime produce test receipts itself with a new `receipt` command, so `verify` on new runs accepts only exit statuses it observed; refuse acceptance checks whose command is not an argv list at `verify` rather than at ship; and refuse a malformed checkpoint host with a message instead of a traceback.
