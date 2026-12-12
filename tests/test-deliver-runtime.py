@@ -20,6 +20,7 @@ FIXTURE_PROFILES = {role: {'harness': 'codex', 'model': 'gpt-6.1-sol', 'effort':
                     for role in ('planner', 'implementer', 'reviewer', 'qa')}
 # One portable QA driver: it reports the argv and env it saw, then its owned resources.
 QA_DRIVER = '''#!/usr/bin/env python3
+import hashlib
 import json
 import os
 import sys
@@ -28,6 +29,8 @@ from pathlib import Path
 args = sys.argv[1:]
 scratch = Path(os.environ['DELIVER_QA_SCRATCH'])
 report = Path(os.environ['DELIVER_QA_REPORT'])
+nonce = os.environ['DELIVER_QA_NONCE']
+nul = chr(0)
 probe = scratch / 'probe'
 probe.write_text('probe')
 probe.unlink()
@@ -36,8 +39,9 @@ if '--no-report' in args:
 if '--bad-json' in args:
     report.write_text('not json')
     raise SystemExit(0)
-body = {'argv': args,
-        'env_keys': sorted(os.environ),
+digest = {key: hashlib.sha256((nonce + nul + key + nul + value).encode()).hexdigest()
+          for key, value in os.environ.items() if not key.startswith('DELIVER_QA_')}
+body = {'argv': args, 'env_digest': digest,
         'embedded_python_sources': [], 'owned': [], 'unrelated_changes': []}
 if '--leak' in args:
     probe.write_text('left behind')
@@ -53,8 +57,9 @@ if '--attributed' in args:
 elif '--unrelated' in args:
     body['unrelated_changes'].append({'path': '/tmp/unrelated-native', 'attributed': False})
 report.write_text(json.dumps(body))
+if '--exit-42' in args:
+    raise SystemExit(42)
 '''
-
 
 class RuntimeTests(unittest.TestCase):
     def call(self, command, payload, ok=True):
@@ -2707,6 +2712,18 @@ class RuntimeTests(unittest.TestCase):
                 'verify', {**verify, 'cleanup_receipt': superseded}, ok=False))
             self.assertIn('owned resource not cleaned: scratch', self.call(
                 'verify', {**verify, 'cleanup_receipt': leaked}, ok=False))
+            # A failed live exit is retained as a harness failure and invalidates the success.
+            passed = self.qa_launch(second, driver, ['--live', '--owned'])
+            exited = self.qa_launch(second, driver, ['--live', '--exit-42'], ok=False)
+            self.assertIn('exited with status 42', exited)
+            failed = self.call('show', second)[
+                'tasks']['qa-accept']['attempts'][-1]['qa_cleanup_receipts'][-1]
+            self.assertEqual(json.loads(Path(failed['path']).read_text())[
+                'harness_failures'][0]['stage'], 'exit')
+            self.assertIn('QA harness failures', self.call(
+                'verify', {**verify, 'cleanup_receipt': failed}, ok=False))
+            self.assertIn('stale QA cleanup receipt', self.call(
+                'verify', {**verify, 'cleanup_receipt': passed}, ok=False))
             broken = self.qa_driver(root, 'broken.sh', '#!/usr/bin/env bash\nif true; then\n  echo broken\n')
             self.qa_launch(second, broken, ['--live'], ok=False)
             failed = self.call('show', second)[
@@ -2784,6 +2801,19 @@ class RuntimeTests(unittest.TestCase):
                                    ['--live', '--owned'])
             self.assertIn('was not recorded', self.call(
                 'orca-verify', {**gate, 'cleanup_receipt': stale}, ok=False))
+            # The same exit gate: a failed live child cannot seal and supersedes the success.
+            passed = self.qa_launch({**run, 'job': 'qa2', 'dispatch': 'dispatch2'}, driver,
+                                    ['--live', '--owned'])
+            exited = self.qa_launch({**run, 'job': 'qa2', 'dispatch': 'dispatch2'}, driver,
+                                    ['--live', '--exit-42'], ok=False)
+            self.assertIn('exited with status 42', exited)
+            failed = self.call('show', run)['orca_jobs']['qa2']['qa_cleanup_receipts'][-1]
+            self.assertEqual(json.loads(Path(failed['path']).read_text())[
+                'harness_failures'][0]['stage'], 'exit')
+            self.assertIn('QA harness failures', self.call(
+                'orca-verify', {**gate, 'cleanup_receipt': failed}, ok=False))
+            self.assertIn('stale QA cleanup receipt', self.call(
+                'orca-verify', {**gate, 'cleanup_receipt': passed}, ok=False))
             fresh = self.qa_launch({**run, 'job': 'qa2', 'dispatch': 'dispatch2'}, driver,
                                    ['--live', '--owned', '--unrelated'])
             verified = self.call('orca-verify', {**gate, 'cleanup_receipt': fresh})

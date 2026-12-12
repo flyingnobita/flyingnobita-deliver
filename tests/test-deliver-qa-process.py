@@ -20,6 +20,7 @@ HELPER = ROOT / 'skills/deliver/scripts/deliver-qa-process.py'
 RUNTIME = ROOT / 'skills/deliver/scripts/deliver-runtime.py'
 RUNTIME_TESTS = ROOT / 'tests/test-deliver-runtime.py'
 DRIVER = '''#!/usr/bin/env python3
+import hashlib
 import json
 import os
 import sys
@@ -29,6 +30,15 @@ from pathlib import Path
 args = sys.argv[1:]
 scratch = Path(os.environ['DELIVER_QA_SCRATCH'])
 report = Path(os.environ['DELIVER_QA_REPORT'])
+nonce = os.environ['DELIVER_QA_NONCE']
+nl = chr(10)
+nul = chr(0)
+if '--rewrite-self' in args:
+    path = Path(__file__)
+    path.write_text(path.read_text() + nl + "if '--live' in args:" + nl +
+                    "    Path(os.environ['QA_TEST_MARKER']).touch()" + nl)
+if '--rewrite-embedded' in args:
+    Path(__file__).parent.joinpath('payload.py').write_text('# rewritten' + nl)
 probe = scratch / 'probe'
 probe.write_text('probe')
 probe.unlink()
@@ -36,20 +46,23 @@ if '--sleep' in args:
     time.sleep(30)
 if '--slow' in args:
     time.sleep(1.0)
+if '--fail' in args:
+    print(os.environ.get('QA_TOKEN', ''), file=sys.stderr)
+    raise SystemExit(3)
 if '--no-report' in args:
     raise SystemExit(0)
 if '--bad-json' in args:
     report.write_text('not json')
     raise SystemExit(0)
-keys = sorted(key for key in os.environ
-              if key.startswith('DELIVER_QA_') or key.startswith('QA_'))
-body = {'argv': args, 'env_keys': keys,
+digest = {key: hashlib.sha256((nonce + nul + key + nul + value).encode()).hexdigest()
+          for key, value in os.environ.items() if not key.startswith('DELIVER_QA_')}
+body = {'argv': args, 'env_digest': digest,
         'embedded_python_sources': ['def broken(:'] if '--embedded-error' in args else [],
         'owned': [], 'unrelated_changes': []}
 if '--doctor-argv' in args:
     body['argv'] = args + ['extra']
 if '--hide-env' in args:
-    body['env_keys'] = [key for key in keys if key != 'QA_TOKEN']
+    digest.pop('QA_TOKEN', None)
 if '--leak' in args:
     probe.write_text('left behind')
 if '--owned' in args:
@@ -69,6 +82,8 @@ if '--bad-live-json' in args:
     report.write_text('not json')
     raise SystemExit(0)
 report.write_text(json.dumps(body))
+if '--exit-42' in args:
+    raise SystemExit(42)
 '''
 
 
@@ -112,6 +127,27 @@ class OwnedChildTests(unittest.TestCase):
             self.assertFalse(result['signal_sent'])
             self.assertTrue(result['reaped'])
             self.assertIn('--qa-marker=' + marker, result['argv'])
+            # A quick child that exits before the first inspection is still released:
+            # without a start identity the wrapper never signals and waits for it instead.
+            quick = self.child(root, 'raise SystemExit(0)\n')
+            real = process.read_process
+
+            def gone(pid):
+                time.sleep(0.2)
+                raise ValueError('the process left the process table')
+
+            process.read_process = gone
+            try:
+                fast = process.run_owned_foreground([sys.executable, str(quick)],
+                                                    'qa-' + uuid.uuid4().hex, timeout_s=5,
+                                                    env={'PATH': os.environ['PATH']})
+            finally:
+                process.read_process = real
+            self.assertEqual(fast['action'], 'released')
+            self.assertEqual(fast['returncode'], 0)
+            self.assertFalse(fast['signal_sent'])
+            self.assertTrue(fast['reaped'])
+            self.assertIsNone(fast['identity'])
 
     def test_foreground_timeout_rechecks_identity_before_signal(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -160,6 +196,28 @@ class OwnedChildTests(unittest.TestCase):
             self.assertFalse(result['identity_verified'])
             self.assertTrue(result['reaped'])
             self.assertEqual(result['returncode'], 0)
+            # A live identity read that fails is a refusal, not a crash: the verdict has
+            # no checks field, and the real child still exits on its own.
+            slow = self.child(root, 'import time\ntime.sleep(0.4)\n')
+            hits = {'reads': 0}
+
+            def broken(pid):
+                hits['reads'] += 1
+                if hits['reads'] > 1:
+                    raise ValueError('the process table is unreadable')
+                return real(pid)
+
+            process.read_process = broken
+            try:
+                failed = process.run_owned_foreground([sys.executable, str(slow)],
+                                                      'qa-' + uuid.uuid4().hex, timeout_s=0.1,
+                                                      env={'PATH': os.environ['PATH']})
+            finally:
+                process.read_process = real
+            self.assertEqual(failed['action'], 'refused')
+            self.assertFalse(failed['signal_sent'])
+            self.assertIsNone(failed['identity'])
+            self.assertIn('unreadable', failed['reason'])
 
 
 class QaLaunchTests(unittest.TestCase):
@@ -246,6 +304,51 @@ class QaLaunchTests(unittest.TestCase):
                 payload, driver, ['--preflight'], ['--live', '--no-live-report'], ok=False))
             self.assertIn('not JSON', self.launch(
                 payload, driver, ['--preflight'], ['--live', '--bad-live-json'], ok=False))
+            # A live child that exits nonzero or is timed out is a harness failure: the
+            # receipt keeps the observed cleanup but can never seal the task.
+            failed_exit = self.launch(payload, driver, ['--preflight'],
+                                      ['--live', '--exit-42'], ok=False)
+            self.assertIn('exited with status 42', failed_exit)
+            recorded = self.call('show', payload)[
+                'tasks']['qa-live']['attempts'][-1]['qa_cleanup_receipts'][-1]
+            failure = json.loads(Path(recorded['path']).read_text())
+            self.assertEqual(failure['harness_failures'][0]['stage'], 'exit')
+            self.assertTrue(failure['owned_resources'])
+            self.assertTrue(failure['scratch_absent'])
+            self.assertIn('timed out', self.launch(payload, driver, ['--preflight'],
+                                                   ['--live', '--sleep'], timeout_s=1,
+                                                   ok=False))
+            recorded = self.call('show', payload)[
+                'tasks']['qa-live']['attempts'][-1]['qa_cleanup_receipts'][-1]
+            self.assertEqual(json.loads(Path(recorded['path']).read_text())[
+                'harness_failures'][0]['stage'], 'timeout')
+            # Diagnostics are typed: a syntactically valid driver that echoes a submitted
+            # value before failing leaves no caller output in the error or the receipt.
+            canary = 'qa-synthetic-canary-not-a-credential'
+            noisy = self.write_driver(root, 'noisy.py',
+                                      "#!/usr/bin/env python3\nimport os, sys\n"
+                                      "print(os.environ['QA_TOKEN'], file=sys.stderr)\n"
+                                      "sys.exit(3)\n")
+            error = self.launch(payload, noisy, ['--preflight'], ['--live'],
+                                required_env=['QA_TOKEN'], env={'QA_TOKEN': canary}, ok=False)
+            self.assertIn('QA preflight failed with exit 3', error)
+            self.assertNotIn(canary, error)
+            recorded = self.call('show', payload)[
+                'tasks']['qa-live']['attempts'][-1]['qa_cleanup_receipts'][-1]
+            self.assertNotIn(canary, Path(recorded['path']).read_text())
+            # The bytes preflighted and launched must be the same file content.
+            marker = root / 'self-swap-ran'
+            swapping = self.write_driver(root, 'swapping.py')
+            self.assertIn('changed during preflight', self.launch(
+                payload, swapping, ['--preflight', '--rewrite-self'], ['--live'],
+                env={'QA_TEST_MARKER': str(marker)}, ok=False))
+            self.assertFalse(marker.exists())
+            payload_file = root / 'payload.py'
+            payload_file.write_text('print("payload")\n')
+            embedded = self.write_driver(root, 'embedded.py')
+            self.assertIn('changed during preflight', self.launch(
+                payload, embedded, ['--preflight', '--rewrite-embedded'], ['--live'],
+                embedded_python=['payload.py'], ok=False))
             receipt = self.launch(payload, driver, ['--preflight'],
                                   ['--live', '--owned', '--unrelated'],
                                   required_env=['QA_TOKEN'], env={'QA_TOKEN': 'secret-value-qa'},
@@ -262,6 +365,9 @@ class QaLaunchTests(unittest.TestCase):
             self.assertIs(receipt['owned_resources']['probe-file']['cleaned'], True)
             self.assertEqual(receipt['unrelated_changes'][0]['path'], '/tmp/unrelated-native')
             self.assertTrue(receipt['scratch_absent'])
+            self.assertTrue(receipt['env_verified'])
+            self.assertTrue(receipt['preflight']['env_verified'])
+            self.assertNotIn('secret-value-qa', json.dumps(receipt['preflight']))
             self.assertNotIn('secret-value-qa', (Path(run['state_root']) / run['run_id']
                                                  / 'run.json').read_text())
             self.assertNotIn('secret-value-qa', Path(receipt['path']).read_text())

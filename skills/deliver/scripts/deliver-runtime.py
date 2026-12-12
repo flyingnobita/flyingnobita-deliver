@@ -867,32 +867,49 @@ def qa_syntax(driver):
     if driver.suffix in ('.sh', '.bash') or 'bash' in head or head.rstrip().endswith('/sh'):
         result = subprocess.run(['bash', '-n', str(driver)], capture_output=True, text=True,
                                 timeout=30)
-        require(result.returncode == 0, 'QA driver shell syntax error: '
-                + (result.stderr.strip() or 'bash -n failed'))
+        # Diagnostics stay typed: driver text may carry caller data and is never echoed.
+        require(result.returncode == 0, 'QA driver shell syntax error')
     elif driver.suffix == '.py' or 'python' in head:
         try:
             ast.parse(driver.read_text(), filename=str(driver))
         except SyntaxError as error:
-            raise ValueError(f'QA driver Python syntax error: {error.msg} (line {error.lineno})') from None
+            raise ValueError(f'QA driver Python syntax error at line {error.lineno}') from None
 
 
-def qa_embedded(driver, value):
+def qa_sources(driver, value):
+    """The exact driver-adjacent Python sources, resolved once with their bytes at rest."""
     require(value is None or isinstance(value, list), 'embedded_python must be a path list')
     sources = []
     for entry in value or []:
         require(isinstance(entry, str) and entry, 'embedded Python paths must be nonempty strings')
         path = Path(entry)
         path = path if path.is_absolute() else driver.parent / path
-        require(path.is_file() and not path.is_symlink(), 'embedded Python file required: ' + str(path))
-        text = path.read_text()
-        try:
-            ast.parse(text, filename=str(path))
-        except SyntaxError as error:
-            raise ValueError(f'embedded Python syntax error: {path}: {error.msg} '
-                             f'(line {error.lineno})') from None
-        sources.append({'path': str(path.resolve()),
-                        'sha256': hashlib.sha256(text.encode()).hexdigest()})
+        require(path.is_file() and not path.is_symlink(),
+                'embedded Python file required: ' + str(path))
+        sources.append({'path': str(path.resolve()), 'sha256': file_sha256(path)})
     return sources
+
+
+def qa_parse_sources(sources):
+    for source in sources:
+        try:
+            ast.parse(Path(source['path']).read_text(), filename=source['path'])
+        except SyntaxError as error:
+            raise ValueError(f'embedded Python syntax error in {source["path"]} '
+                             f'at line {error.lineno}') from None
+
+
+def qa_sources_verified(driver, evidence, stage):
+    """Prove the bytes checked and the bytes launched are the same file content."""
+    try:
+        current = [{'path': evidence['driver'], 'sha256': file_sha256(driver)}]
+        current += [{'path': item['path'], 'sha256': file_sha256(item['path'])}
+                    for item in evidence['source_files']]
+    except OSError:
+        raise ValueError('QA driver or declared Python changed ' + stage) from None
+    expected = [{'path': evidence['driver'], 'sha256': evidence['driver_sha256']}]
+    expected += evidence['source_files']
+    require(current == expected, 'QA driver or declared Python changed ' + stage)
 
 
 def qa_inline_sources(value):
@@ -903,8 +920,8 @@ def qa_inline_sources(value):
         try:
             ast.parse(source, filename=f'embedded-{index}.py')
         except SyntaxError as error:
-            raise ValueError(f'embedded Python syntax error: source {index}: {error.msg} '
-                             f'(line {error.lineno})') from None
+            raise ValueError(f'embedded Python syntax error in source {index} '
+                             f'at line {error.lineno}') from None
         sources.append({'path': f'embedded-{index}.py',
                         'sha256': hashlib.sha256(source.encode()).hexdigest()})
     return sources
@@ -920,8 +937,14 @@ def qa_child_env(env, context, scratch, report):
             'DELIVER_QA_REPORT': report}
 
 
+def qa_env_digest(nonce, env, keys):
+    """A per-invocation digest per key: it proves the value reached the driver, and is never stored."""
+    return {key: hashlib.sha256((nonce + '\0' + key + '\0' + env[key]).encode()).hexdigest()
+            for key in keys}
+
+
 def qa_preflight(data, context=None):
-    """Check the driver's syntax, declared sources, required env and argv/env/scratch round trip."""
+    """Check the driver's syntax, sources, required env and argv/env/scratch round trip."""
     driver = qa_driver(data.get('driver'))
     args = qa_arguments(data.get('preflight_args'), 'preflight_args')
     required = qa_strings(data.get('required_env', []), 'required_env')
@@ -929,24 +952,26 @@ def qa_preflight(data, context=None):
     timeout = qa_timeout(data.get('timeout_s', 60))
     context = context or {'replay_id': 'preflight-' + uuid.uuid4().hex[:12],
                           'nonce': uuid.uuid4().hex, 'owner_prefix': 'qa'}
+    driver_digest = file_sha256(driver)
+    sources = qa_sources(driver, data.get('embedded_python'))
     qa_syntax(driver)
-    embedded = qa_embedded(driver, data.get('embedded_python'))
+    qa_parse_sources(sources)
     missing = [key for key in required if key not in env]
     require(not missing, 'required environment missing: ' + ', '.join(missing))
+    evidence = {'driver': str(driver), 'driver_sha256': driver_digest, 'source_files': sources}
     scratch = Path(tempfile.mkdtemp(prefix=context['owner_prefix'] + '-preflight-'))
     report = scratch / 'report.json'
+    child_env = qa_child_env(env, context, str(scratch), str(report))
     try:
         try:
-            result = subprocess.run([str(driver), *args], cwd=str(scratch),
-                                    env=qa_child_env(env, context, str(scratch), str(report)),
+            result = subprocess.run([str(driver), *args], cwd=str(scratch), env=child_env,
                                     capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise ValueError('QA preflight timed out') from None
         except OSError:
             raise ValueError('QA driver is not executable') from None
-        require(result.returncode == 0, 'QA preflight failed: '
-                + ((result.stderr or result.stdout).strip()[-400:]
-                   or 'exit ' + str(result.returncode)))
+        require(result.returncode == 0,
+                'QA preflight failed with exit ' + str(result.returncode))
         require(report.is_file(), 'QA preflight did not write its report')
         try:
             body = json.loads(report.read_text())
@@ -955,18 +980,20 @@ def qa_preflight(data, context=None):
         report.unlink()
         require(isinstance(body, dict), 'QA preflight report must be an object')
         require(body.get('argv') == args, 'QA preflight argv round trip failed')
-        seen = body.get('env_keys')
-        require(isinstance(seen, list) and all(isinstance(key, str) for key in seen),
-                'QA preflight report needs its seen env keys')
-        require(set(required) <= set(seen), 'QA preflight env round trip failed: '
-                + ', '.join(key for key in required if key not in seen))
-        embedded += qa_inline_sources(body.get('embedded_python_sources'))
+        submitted = body.get('env_digest')
+        require(isinstance(submitted, dict),
+                'QA preflight report needs its per-key environment digests')
+        expected = qa_env_digest(context['nonce'], child_env, required)
+        missed = [key for key in required if submitted.get(key) != expected[key]]
+        require(not missed, 'QA preflight env round trip failed: ' + ', '.join(missed))
+        inline = qa_inline_sources(body.get('embedded_python_sources'))
         leftover = sorted(entry.name for entry in scratch.iterdir())
         require(not leftover, 'QA preflight left scratch behind: ' + ', '.join(leftover))
+        qa_sources_verified(driver, evidence, 'during preflight')
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    return {'driver': str(driver), 'driver_sha256': file_sha256(driver), 'argv': args,
-            'required_env': sorted(required), 'embedded_python': embedded, 'scratch_empty': True}
+    return {**evidence, 'embedded_python': sources + inline, 'argv': args,
+            'required_env': sorted(required), 'env_verified': True, 'scratch_empty': True}
 
 
 def qa_target(record, data):
@@ -1154,31 +1181,55 @@ def qa_launch(data):
     receipt['driver'] = {'path': preflight['driver'], 'sha256': preflight['driver_sha256']}
     receipt['embedded_python'] = preflight['embedded_python']
     receipt['env_keys'] = preflight['required_env']
+    receipt['env_verified'] = preflight['env_verified']
     receipt['preflight'] = preflight
+    try:
+        # The preflight verdict is not a cache: re-check the exact bytes before the live work.
+        qa_sources_verified(driver, preflight, 'before launch')
+    except ValueError as error:
+        receipt['harness_failures'].append({'stage': 'source', 'error': str(error)})
+        reference = qa_record_receipt(directory, identity, receipt)
+        raise ValueError('QA launch blocked: ' + str(error)
+                         + '; cleanup receipt ' + reference['path']) from None
     scratch = Path(tempfile.mkdtemp(prefix=owner + '-'))
     live = scratch / 'live'
     live.mkdir(mode=0o700)
     report_path = scratch / 'live.json'
     receipt['scratch_dirs'] = [str(live)]
     receipt['files'] = [str(report_path)]
-    failure = None
+    launch, failure = None, None
     try:
         launch = qa_wrapper_run(driver, live_args, nonce, timeout,
                                 qa_child_env(env, context, str(live), str(report_path)))
         receipt['launch'] = launch
-        body = qa_live_report(report_path)
-        receipt['unrelated_changes'] = qa_unrelated(body.get('unrelated_changes'))
-        receipt['owned_resources'] = qa_owned_resources(expected, live, launch, body)
     except ValueError as error:
         failure = error
-    finally:
-        receipt['scratch_leftovers'] = qa_leftovers(live)
-        shutil.rmtree(scratch, ignore_errors=True)
+    if launch is not None:
+        # A failed, timed-out or signalled child is never a passing cleanup acceptance.
+        if launch['signal_sent']:
+            receipt['harness_failures'].append(
+                {'stage': 'timeout', 'error': 'the owned child timed out and was signalled'})
+        elif launch['returncode'] != 0:
+            receipt['harness_failures'].append(
+                {'stage': 'exit', 'error': 'the owned child exited with status '
+                                           + str(launch['returncode'])})
+        try:
+            body = qa_live_report(report_path)
+            receipt['unrelated_changes'] = qa_unrelated(body.get('unrelated_changes'))
+            receipt['owned_resources'] = qa_owned_resources(expected, live, launch, body)
+        except ValueError as error:
+            failure = failure or error
+            # Keep the cleanup evidence the runtime itself observed, even without a report.
+            receipt['owned_resources'] = qa_owned_resources(expected, live, launch, {})
+    receipt['scratch_leftovers'] = qa_leftovers(live)
+    shutil.rmtree(scratch, ignore_errors=True)
     receipt['scratch_absent'] = not scratch.exists()
     if failure is not None:
         receipt['harness_failures'].append({'stage': 'launch', 'error': str(failure)})
+    if receipt['harness_failures']:
         reference = qa_record_receipt(directory, identity, receipt)
-        raise ValueError('QA launch failed: ' + str(failure)
+        raise ValueError('QA launch recorded a harness failure: '
+                         + str(receipt['harness_failures'][0]['error'])
                          + '; cleanup receipt ' + reference['path']) from None
     try:
         with writer_lock(directory):

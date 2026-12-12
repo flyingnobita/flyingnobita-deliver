@@ -92,8 +92,14 @@ def run_owned_foreground(command, marker, timeout_s, release_file=None, env=None
     deadline = started + timeout_s
     proc = subprocess.Popen(owned, stdin=subprocess.PIPE if release_file else subprocess.DEVNULL,
                             env=env, cwd=cwd)
-    baseline = read_process(proc.pid)
-    baseline['marker'] = marker
+    try:
+        baseline = read_process(proc.pid)
+    except ValueError:
+        # A quick child can exit before the first inspection; without a start identity
+        # this wrapper never signals. Wait for the child and report what was observed.
+        baseline = None
+    if baseline is not None:
+        baseline['marker'] = marker
     if release_file:
         while proc.poll() is None and time.monotonic() < deadline \
                 and not Path(release_file).exists():
@@ -103,12 +109,14 @@ def run_owned_foreground(command, marker, timeout_s, release_file=None, env=None
         except (BrokenPipeError, OSError):
             pass
     signaled = verdict = None
+    refused = baseline is None
     while proc.poll() is None:
         now = time.monotonic()
         if now < deadline:
             time.sleep(min(POLL_S, deadline - now))
             continue
-        if signaled == 'SIGKILL' or (verdict is not None and not verdict['verified']):
+        if refused or signaled == 'SIGKILL' \
+                or (verdict is not None and not verdict['verified']):
             break
         verdict = verify_identity(proc.pid, baseline)
         if not verdict['verified']:
@@ -124,14 +132,19 @@ def run_owned_foreground(command, marker, timeout_s, release_file=None, env=None
         action, verified = 'signaled', verdict['verified'] is True
     elif verdict is not None and not verdict['verified']:
         action, verified = 'refused', False
-    else:
+    elif returncode is not None:
         action, verified = 'released', None
+    else:
+        action, verified = 'refused', False
+    reason = (verdict or {}).get('reason') or ''
+    if refused and not reason:
+        reason = 'start identity was not observed'
     return {'action': action, 'pid': proc.pid, 'argv': owned, 'marker': marker,
             'returncode': returncode, 'reaped': returncode is not None,
             'timed_out': signaled is not None or action == 'refused',
             'signal_sent': signaled is not None, 'signal': signaled,
             'identity_verified': verified,
-            'identity': verdict['checks'] if verdict else None,
+            'identity': (verdict or {}).get('checks'), 'reason': reason,
             'elapsed_s': round(time.monotonic() - started, 3)}
 
 
