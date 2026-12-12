@@ -1073,7 +1073,7 @@ def record_ship_target(record, data):
     match = CLOSING_REFERENCE.search(message)
     if match is not None:
         raise ValueError('closing reference in the landed commit message: ' + match.group(0))
-    require(message == (publication.get('merge_message') or '').strip() or message.startswith('Merge '),
+    require(message == (publication.get('merge_message') or '').strip(),
             'the landed commit message differs from the checked merge message')
     target = {'commit': merged, 'tree': tree,
               'head': publication['head'], 'head_tree': publication['tree'],

@@ -83,8 +83,8 @@ writes to the tracker.
    (`merged_commit`, including a squash commit) and the revalidated host. The
    runtime requires the exact published head while the branch exists, the
    landed commit's tree to equal the checked publication tree, and a landed
-   message equal to the checked `merge_message` (or Git's own `Merge ...`
-   message), then records `deploy.target`; only now may the run surface
+   message equal to the checked `merge_message` exactly, a regular merge
+   included, then records `deploy.target`; only now may the run surface
    `Waiting on you - say deploy`. A later destination advance never retargets
    that record. A retry with the same target keeps an already verified
    deployment.

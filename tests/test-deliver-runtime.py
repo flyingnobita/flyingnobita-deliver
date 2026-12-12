@@ -1922,6 +1922,12 @@ class RuntimeTests(unittest.TestCase):
             self.assertIn('publication tree', checkpoint('ship', ok=False, merged_commit=baseline))
             # The landed message must match the checked merge message.
             self.assertIn('checked merge message', checkpoint('ship', ok=False, merged_commit=merged))
+            # A wrong message that merely starts with Git's merge prefix is refused too.
+            self.git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-q', '--amend', '-m',
+                     'Merge deliver into main\n\nAn unchecked landing summary.')
+            merged = self.git(repo, 'rev-parse', 'HEAD')
+            self.assertIn('checked merge message', checkpoint('ship', ok=False, merged_commit=merged))
             self.git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
                      '-c', 'commit.gpgsign=false', 'commit', '-q', '--amend', '-m',
                      'Deliver DLV-54 follow-ups (#101)\n\nRefs #101')

@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-13, 2026 - 5:37 AM +08 - Require the landed live-deploy commit message to equal the checked `merge_message` exactly, so a regular merge whose message merely starts with `Merge ` is refused like any other unchecked landing text (DLV-54 #60).
+
 - Dec-13, 2026 - 5:26 AM +08 - Hold the live-deploy gates against caller text and older commits: always derive outgoing commit messages from Git (a supplied list must match), require the landed commit tree and message to match the checked publication and the exact published head while the branch exists, refuse a scope demotion through `approve`, keep reviewer/QA seals on the recorded publication tree after cleanup, and reject malformed issue lists and noncanonical question markers (DLV-54 #60, DLV-55 #61).
 
 - Dec-13, 2026 - 05:04 AM +08 - Let `deliver-runtime profiles` take an `agy_worktrees` binding per role and append `--settings '{"trustedWorkspaces":["<resolved worktree>"]}'` to that `agy` role's argv, so a fresh Herdr worktree starts already trusted when the orchestrator records `worktree-trust` with `method: "native-flag"` before `agent start` (DLV-58 #64).

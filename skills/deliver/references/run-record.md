@@ -122,8 +122,8 @@ code-only. A `live-deploy` run adds:
   exact merged `merged_commit` on the destination (`approved.landing_ref`) and
   records it as `deploy.target`. While the run branch exists it must still be
   the exact published head; the landed commit's tree must equal the publication
-  tree and its message must match the checked `merge_message` (or be Git's own
-  `Merge ...` message). With the branch already removed, the landing ref must be
+  tree and its message must equal the checked `merge_message` exactly, a regular
+  merge included. With the branch already removed, the landing ref must be
   recorded. It sets `deploy.handoff: "Waiting on you - say deploy"` until
   verification. Only after this checkpoint is the merge verified for the run. A
   later destination advance never retargets the record; a retry with the same
