@@ -1772,6 +1772,7 @@ class RuntimeTests(unittest.TestCase):
                 'profiles': FIXTURE_PROFILES, 'base': 'main', 'branch': 'deliver',
                 'purpose': 'implement', 'approved': {'tickets': 'DLV-54'},
                 'completion_scope': 'live-deploy'})['run_id']}
+            baseline = self.call('show', run)['baseline']
             self.git(repo, 'branch', 'deliver', 'main')
             worker = root / 'worker'
             self.git(repo, 'worktree', 'add', '-q', str(worker), 'deliver')
@@ -1813,6 +1814,16 @@ class RuntimeTests(unittest.TestCase):
                 **run, **publication, 'head': self.git(repo, 'rev-parse', 'main')}, ok=False))
             self.assertIn('nonclosing reference', self.call('publication-check', {
                 **run, **publication, 'issues': [102]}, ok=False))
+            # The affected issues are required, and malformed numbers fail before deduplication.
+            self.assertIn('affected issue numbers', self.call('publication-check', {
+                key: value for key, value in {**run, **publication}.items() if key != 'issues'}, ok=False))
+            malformed = self.call('publication-check', {
+                **run, **publication, 'issues': [{'id': 101}]}, ok=False)
+            self.assertIn('affected issue numbers', malformed)
+            self.assertNotIn('Traceback', malformed)
+            # Outgoing messages are read from Git; caller text cannot replace them.
+            self.assertIn('outgoing Git commit messages', self.call('publication-check', {
+                **run, **publication, 'commit_messages': ['feature work']}, ok=False))
             rechecked = self.call('publication-check', {
                 **run, **publication, 'pr_body': 'Refs #101\n\nExpanded publication notes.'})
             self.assertNotEqual(rechecked['publication']['digest'], preview['digest'])
@@ -1823,16 +1834,36 @@ class RuntimeTests(unittest.TestCase):
             self.git(repo, 'merge', '--squash', '-q', 'deliver')
             self.git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
                      '-c', 'commit.gpgsign=false', 'commit', '-qm',
-                     'Deliver DLV-54 follow-ups (#101)\n\nRefs #101')
+                     'Deliver DLV-54 follow-ups (#101)\n\nSee the delivery plan.')
             merged = self.git(repo, 'rev-parse', 'HEAD')
             self.call('approve', {**run, 'approved': {'tickets': 'DLV-54',
                                                       'landing_ref': 'refs/heads/main'},
                                   'evidence': 'user approved the delivery plan'})
             self.assertEqual(self.call('show', run)['completion_scope'], 'live-deploy')
+            self.assertIn('cannot be demoted', self.call('approve', {
+                **run, 'approved': {'tickets': 'DLV-54', 'landing_ref': 'refs/heads/main',
+                                    'completion_scope': 'code-only'},
+                'evidence': 'a later routine approval'}, ok=False))
+            self.assertEqual(self.call('show', run)['completion_scope'], 'live-deploy')
             self.assertIn('merged commit', checkpoint('ship', ok=False))
+            # An older ancestor with a different tree never becomes the deployment target.
+            self.assertIn('publication tree', checkpoint('ship', ok=False, merged_commit=baseline))
+            # The landed message must match the checked merge message.
+            self.assertIn('checked merge message', checkpoint('ship', ok=False, merged_commit=merged))
+            self.git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-q', '--amend', '-m',
+                     'Deliver DLV-54 follow-ups (#101)\n\nRefs #101')
+            merged = self.git(repo, 'rev-parse', 'HEAD')
+            # The exact published head is required, not only its tree.
+            self.git(worker, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty',
+                     '-m', 'retitled publication\n\nRefs #101')
+            self.assertIn('run branch moved', checkpoint('ship', ok=False, merged_commit=merged))
+            self.git(worker, 'reset', '-q', '--hard', head)
             shipped = checkpoint('ship', merged_commit=merged)
             self.assertEqual(shipped['deploy']['status'], 'pending-approval')
             self.assertEqual(shipped['deploy']['target']['commit'], merged)
+            self.assertEqual(shipped['deploy']['target']['tree'], preview['tree'])
             self.assertEqual(shipped['deploy']['handoff'], 'Waiting on you - say deploy')
             self.assertIn('Waiting on you - say deploy', checkpoint('complete', ok=False))
             self.assertIn('Waiting on you - say deploy', tracker(ok=False))
@@ -1882,6 +1913,66 @@ class RuntimeTests(unittest.TestCase):
                 self.call('checkpoint', {**plain, 'stage': 'complete',
                                          'evidence': 'code-only delivery closes', 'host': host})
                 self.assertNotIn('deploy', self.call('show', plain))
+            # After cleanup, completion keeps the reviewed publication tree even
+            # though the destination advanced, and needs the explicit landing ref.
+            cleanup = {'state_root': str(root / 'state'), 'run_id': self.call('create', {
+                'state_root': str(root / 'state'), 'repo': str(repo), 'host': host,
+                'profiles': FIXTURE_PROFILES, 'base': 'main', 'branch': 'cleanup',
+                'purpose': 'delivery', 'completion_scope': 'live-deploy',
+                'approved': {'brief': 'fixture', 'plan': 'fixture', 'seams': ['CLI']}})['run_id']}
+            self.git(repo, 'branch', 'cleanup', 'main')
+            branch, review = root / 'cleanup-branch', root / 'cleanup-review'
+            self.git(repo, 'worktree', 'add', '-q', str(branch), 'cleanup')
+            (branch / 'cleanup.txt').write_text('cleanup\n')
+            self.git(branch, 'add', 'cleanup.txt')
+            self.git(branch, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-qm', 'cleanup work\n\nRefs #101')
+            published = self.git(branch, 'rev-parse', 'HEAD')
+            self.call('task', {**cleanup, 'task': 'cleanup-review', 'purpose': 'acceptance',
+                               'role': 'reviewer'})
+            self.git(repo, 'worktree', 'add', '-q', '-b', 'cleanup-review', str(review), published)
+            attempt = self.call('attempt', {
+                **cleanup, 'task': 'cleanup-review', 'approved_base': published,
+                'resource': {'worktree': str(review), 'branch': 'cleanup-review',
+                             'workspace': 'w6', 'pane': 'w6:p1',
+                             'agent': 'cleanup-review', 'session': 'fixture'}})
+            payload = {**cleanup, 'task': 'cleanup-review',
+                       'attempt': attempt['tasks']['cleanup-review']['attempts'][-1]['id']}
+            self.trust_attempt(payload)
+            self.call('dispatch-intent', {**payload, 'prompt': 'review the cleanup tree'})
+            self.seal_acceptance(payload)
+            self.call('publication-check', {
+                **cleanup, 'head': published, 'pr_title': 'Cleanup delivery',
+                'pr_body': 'Refs #101', 'commit_messages': ['cleanup work\n\nRefs #101'],
+                'merge_message': 'Cleanup delivery (#101)\n\nRefs #101', 'issues': [101]})
+            self.git(repo, 'checkout', '-q', 'main')
+            self.git(repo, 'merge', '--squash', '-q', 'cleanup')
+            self.git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-qm',
+                     'Cleanup delivery (#101)\n\nRefs #101')
+            landed = self.git(repo, 'rev-parse', 'HEAD')
+            self.git(repo, 'worktree', 'remove', '--force', str(branch))
+            self.git(repo, 'branch', '-D', 'cleanup')
+            self.assertIn('landing ref', self.call('checkpoint', {
+                **cleanup, 'stage': 'ship', 'evidence': 'cleanup merged', 'host': host,
+                'merged_commit': landed}, ok=False))
+            self.call('approve', {**cleanup, 'approved': {
+                'brief': 'fixture', 'plan': 'fixture', 'seams': ['CLI'],
+                'landing_ref': 'refs/heads/main'}, 'evidence': 'user approved the cleanup landing'})
+            self.assertEqual(self.call('checkpoint', {
+                **cleanup, 'stage': 'ship', 'evidence': 'cleanup merged', 'host': host,
+                'merged_commit': landed})['deploy']['target']['commit'], landed)
+            self.call('deploy-approve', {**cleanup, 'commit': landed, 'evidence': 'deploy cleanup'})
+            self.call('deploy-verify', {**cleanup, 'commit': landed, 'evidence': 'cleanup deployed',
+                                        'checks': [{'command': ['deploy-check'], 'exit_code': 0,
+                                                    'commit': landed}]})
+            (repo / 'advance.txt').write_text('advance\n')
+            self.git(repo, 'add', 'advance.txt')
+            self.git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-qm', 'unrelated advance')
+            self.assertEqual(self.call('checkpoint', {
+                **cleanup, 'stage': 'complete', 'evidence': 'cleanup complete',
+                'host': host})['stage'], 'complete')
 
     def test_supersession_needs_a_later_verified_replacement_covering_the_old_task(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2307,12 +2398,16 @@ class RuntimeTests(unittest.TestCase):
 
             settled = report([{'question': 'Should QA run?', 'decision': 'qa'}])
             nonblocking = report([{'question': 'Should QA run?', 'blocking': False}])
-            flagged = report([{'question': 'QA target?', 'nonblocking': True}])
-            noted = report([{'question': 'QA target?', 'kind': 'note'}])
-            for candidate in (settled, nonblocking, flagged, noted):
+            for candidate in (settled, nonblocking):
                 expected = 'settled decision' if candidate is settled else 'nonblocking'
                 self.assertIn(expected, self.call('validate-report',
                                                   {**payload, 'report': candidate}, ok=False))
+            # Only the canonical markers are refused; alias markers and a non-string
+            # decision stay pending questions instead of crashing the shared check.
+            aliased = report([{'question': 'QA target?', 'nonblocking': True},
+                              {'question': 'QA target?', 'kind': 'note'},
+                              {'question': 'QA target?', 'decision': {'key': 'qa'}}])
+            self.assertTrue(self.call('validate-report', {**payload, 'report': aliased})['valid'])
             self.assertIn('notes must be a list', self.call(
                 'validate-report', {**payload, 'report': report([], 'a note')}, ok=False))
             # The same rules refuse registration, and only a valid retry clears the refusal.
@@ -2423,10 +2518,10 @@ class RuntimeTests(unittest.TestCase):
 
             first = job('build1', worker, 'build')
             self.assertIn('nonblocking', self.call('orca-report', completion(
-                first, [{'question': 'Should this be queued?', 'nonblocking': True}]), ok=False))
+                first, [{'question': 'Should this be queued?', 'blocking': False}]), ok=False))
             self.assertIn('settled decision', self.call('orca-report', completion(
                 first, [{'question': 'Where does it live?',
-                         'decision_key': 'migration_placement'}]), ok=False))
+                         'decision': 'migration_placement'}]), ok=False))
             self.call('orca-report', completion(first, [], notes=['migration stays in the runtime']))
             saved = self.call('show', run)['orca_jobs']['build1']['report']
             self.assertEqual(saved['notes'], ['migration stays in the runtime'])
