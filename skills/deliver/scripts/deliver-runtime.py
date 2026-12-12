@@ -1117,6 +1117,16 @@ def journal_refusal(record, task, data, attempt, report, directory, error):
     atomic(directory / 'run.json', record)
 
 
+def dependency_state(task):
+    """The state that keeps an unverified dependency blocking, named in the refusal."""
+    if task.get('abandoned') or task.get('superseded'):
+        return 'abandoned' if task.get('abandoned') else 'superseded'
+    if not task['attempts']:
+        return 'no attempt'
+    status = task['attempts'][-1]['status']
+    return 'reported but unverified' if status == 'reported' else status
+
+
 def update_task(command, data, record, directory):
     task = record['tasks'][data['task']]
     require(not task.get('abandoned'), 'task abandoned')
@@ -1154,7 +1164,10 @@ def update_task(command, data, record, directory):
     if command == 'attempt':
         require(not task['verified'], 'task already verified')
         authorize_role(record, task['role'])
-        require(all(record['tasks'][d]['verified'] for d in task['dependencies']), 'dependencies incomplete')
+        blocking = [f'{dependency} ({dependency_state(record["tasks"][dependency])})'
+                    for dependency in task['dependencies']
+                    if not record['tasks'][dependency]['verified']]
+        require(not blocking, 'dependencies incomplete: ' + ', '.join(blocking))
         require(not task['attempts'] or task['attempts'][-1]['status'] == 'recovered',
                 'existing attempt requires reconciliation')
         active = sum(bool(t['attempts']) and not t['verified'] and not t.get('abandoned') and
@@ -1164,8 +1177,17 @@ def update_task(command, data, record, directory):
         resource = data['resource']
         require(resource.get('session') == record['host']['session'], 'resource host mismatch')
         commit = check_resource(record, resource)
-        require(commit == record['baseline'] or data.get('approved_base') == commit,
-                'worker base differs from approved baseline')
+        approved = data.get('approved_base')
+        if approved not in (None, ''):
+            require(isinstance(approved, str), 'approved_base must name a ref, tag or commit')
+            try:
+                resolved = git(record['repo'], 'rev-parse', '--verify', approved + '^{commit}')
+            except subprocess.CalledProcessError:
+                raise ValueError(f'approved_base {approved} does not resolve to a commit') from None
+            require(commit == record['baseline'] or resolved == commit,
+                    'worker base differs from approved baseline')
+        else:
+            require(commit == record['baseline'], 'worker base differs from approved baseline')
         for other in record['tasks'].values():
             if other['verified'] or other.get('abandoned') or other.get('superseded'):
                 continue

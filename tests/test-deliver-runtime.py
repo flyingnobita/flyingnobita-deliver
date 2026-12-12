@@ -1472,6 +1472,85 @@ class RuntimeTests(unittest.TestCase):
             self.call('task', {**run, 'task': 'dependent', 'dependencies': ['task0']})
             self.call('attempt', {**run, 'task': 'dependent', 'resource': resource}, ok=False)
 
+    def test_attempt_resolves_approved_base_ref_and_abbreviated_sha(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo, run = self.setup_run(root)
+            baseline = self.call('show', run)['baseline']
+            build = self.stage_task(root, repo, run, 'build', pane='w2:p1')
+            self.assertEqual(self.call('show', build)['tasks']['build']['attempts'][0]['base'], baseline)
+            self.seal_task(build)
+            self.call('task', {**run, 'task': 'review'})
+            worktree, branch = root / 'wt-review', 'b-review'
+            self.git(repo, 'worktree', 'add', '-q', '-b', branch, str(worktree), 'main')
+            first = self.commit_work(worktree)
+            resource = {'worktree': str(worktree), 'branch': branch, 'workspace': 'w3',
+                        'pane': 'w3:p1', 'agent': 'agent-review', 'session': 'fixture'}
+            review = {**run, 'task': 'review', 'resource': resource}
+            self.assertIn('worker base differs from approved baseline',
+                          self.call('attempt', review, ok=False))
+            for value in ('missing-ref', 12345):
+                refusal = self.call('attempt', {**review, 'approved_base': value}, ok=False)
+                self.assertIn('approved_base', refusal)
+                self.assertNotIn('Traceback', refusal)
+            self.assertIn('worker base differs from approved baseline',
+                          self.call('attempt', {**review, 'approved_base': 'main'}, ok=False))
+            short = self.git(worktree, 'rev-parse', '--short', 'HEAD')
+            self.assertLess(len(short), 40)
+            attempt = self.call('attempt', {**review, 'approved_base': short})
+            review_attempt = attempt['tasks']['review']['attempts'][-1]
+            self.assertEqual(review_attempt['base'], first)
+            payload = {**run, 'task': 'review', 'attempt': review_attempt['id']}
+            self.trust_attempt(payload)
+            self.call('dispatch-intent', {**payload, 'prompt': 'review the build'})
+            self.seal_task(payload)
+            second = self.commit_work(worktree, 'second.txt')
+            self.call('task', {**run, 'task': 'qa', 'dependencies': ['review']})
+            qa = {**run, 'task': 'qa', 'resource': {**resource, 'workspace': 'w4',
+                                                    'pane': 'w4:p1', 'agent': 'agent-qa'}}
+            self.assertIn('worker base differs from approved baseline',
+                          self.call('attempt', {**qa, 'approved_base': short}, ok=False))
+            attempt = self.call('attempt', {**qa, 'approved_base': branch})
+            self.assertEqual(attempt['tasks']['qa']['attempts'][-1]['base'], second)
+
+    def test_attempt_dependency_refusal_names_blocking_tasks_and_states(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo, run = self.setup_run(root)
+            self.registering_task(run, 'dep_none')
+            reported = self.stage_task(root, repo, run, 'dep_reported', pane='w2:p1')
+            report = self.seal_task(reported, verify=False)
+            abandoned = self.stage_task(root, repo, run, 'dep_abandoned', pane='w3:p1')
+            self.call('abandon', {**abandoned, 'evidence': 'the worker produced nothing usable',
+                                  'user_decision': 'the user dropped this dependency'})
+            self.call('task', {**run, 'task': 'dependent',
+                               'dependencies': ['dep_none', 'dep_reported', 'dep_abandoned']})
+            worktree, branch = root / 'wt-dependent', 'b-dependent'
+            self.git(repo, 'worktree', 'add', '-q', '-b', branch, str(worktree), 'main')
+            resource = {'worktree': str(worktree), 'branch': branch, 'workspace': 'w4',
+                        'pane': 'w4:p1', 'agent': 'agent-dependent', 'session': 'fixture'}
+            refusal = self.call('attempt', {**run, 'task': 'dependent', 'resource': resource},
+                               ok=False)
+            self.assertIn('dependencies incomplete', refusal)
+            for named in ('dep_none (no attempt)', 'dep_reported (reported but unverified)',
+                          'dep_abandoned (abandoned)'):
+                self.assertIn(named, refusal)
+            self.call('verify', {**reported, 'commit': report['commit'], 'host': 'fixture',
+                                 'evidence': 'independent fixture check'})
+            ready = self.attempt_task(root, repo, run, 'dep_none', pane='w5:p1', dispatch=False)
+            self.call('task', {**run, 'task': 'dependent_two',
+                               'dependencies': ['dep_reported', 'dep_none']})
+            dependent_two = {**run, 'task': 'dependent_two', 'resource': resource}
+            refusal = self.call('attempt', dependent_two, ok=False)
+            self.assertIn('dependencies incomplete', refusal)
+            self.assertIn('dep_none (ready)', refusal)
+            self.assertNotIn('dep_reported', refusal)
+            self.call('dispatch-intent', {**ready, 'prompt': 'work on dep_none'})
+            self.seal_task(ready)
+            attempt = self.call('attempt', dependent_two)
+            self.assertEqual(attempt['tasks']['dependent_two']['attempts'][-1]['base'],
+                             self.call('show', run)['baseline'])
+
     def test_resource_mutation_intents_require_reconciliation(self):
         with tempfile.TemporaryDirectory() as directory:
             _, run = self.setup_run(Path(directory))
