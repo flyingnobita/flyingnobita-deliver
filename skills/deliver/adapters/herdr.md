@@ -39,7 +39,13 @@ required roles block setup.
 The helper emits native argv, not shell command strings. OpenCode first returns
 `argv: null` pending a matching native session; follow
 [OpenCode launch](../references/opencode-launch.md) before startup. Once bound,
-pass each argv element separately after `agent start ... --`. It rejects provider/features without a
+pass each argv element separately after `agent start ... --`. Give each `agy`
+role its worktree as `agy_worktrees.<role>` in the same call, next to
+`opencode_sessions`; the two bindings are independent, and each key is checked
+against that role's effective harness. A bound `agy` role's argv ends with
+`--settings` and one JSON object
+`{"trustedWorkspaces":["<resolved worktree path>"]}`; an unbound one keeps its
+plain argv. It rejects provider/features without a
 verified mapping, unknown fields, harnesses, modes and effort values. A parsed
 model name is only requested configuration: inspect startup and effective
 harness settings and establish model availability before accepting a result.
@@ -51,7 +57,12 @@ Verified CLI flag surface on 2026-10-22: Herdr 0.9.5/protocol 22, Claude Code
 agy 1.4.8 (`--model`, `--effort`, `--mode`, `--dangerously-skip-permissions`;
 model IDs such as `gemini-3.8-flash-high` carry the thinking tier). agy `plan`,
 `auto` and `accept-edits` map to `--mode`; `dangerously-skip-permissions` maps
-to its flag. Herdr launches it with `--kind agy`. Claude `plan` and
+to its flag. agy 1.5.30 verified on 2026-12-13 also takes `--settings` with one
+JSON object, `'{"trustedWorkspaces":["<absolute worktree path>"]}'`. The flag
+is session-only: it writes nothing to `~/.gemini/antigravity-cli/settings.json`.
+It matches that exact path, so the main repo or a parent path does not cover a
+worktree, and a later `--settings` replaces an earlier one, so pass one object.
+Herdr launches it with `--kind agy`. Claude `plan` and
 `auto` map directly; Codex `full-access` maps to its explicit bypass flag,
 `auto` to workspace-write/on-request, `read-only` to read-only/on-request.
 Pi is supported for all four roles: `effort` maps to `--thinking`, `model` to
@@ -254,7 +265,16 @@ accepted parent and that the visible startup clears the trust check. Record
 `operator-accepted` for the exact checkout with evidence of the accepted
 parent path and the observed startup.
 
-agy, omp and OpenCode have no verified trust mechanism in the current
+agy is trusted by flag. agy 1.5.30, verified 2026-12-13, starts in a fresh
+worktree under `--settings '{"trustedWorkspaces":["<absolute worktree
+path>"]}'` with no trust dialog, and that flag writes nothing to
+`~/.gemini/antigravity-cli/settings.json`. It is session-only and matches the
+exact path: the main repo or a parent path does not cover a worktree. A later
+`--settings` replaces an earlier one, so keep one JSON object. Take the argv
+from `deliver-runtime profiles` with the worktree bound, record `native-flag`
+for that exact checkout with the applied flag as evidence, then dispatch.
+
+omp and OpenCode have no verified trust mechanism in the current
 evidence. Stop for the user at that exact pane, record `operator-accepted` with
 the observed post-acceptance state, then dispatch. `herdr worktree create
 --trust-repository` is separate: it grants per-request Git trust after the user
@@ -297,7 +317,10 @@ a later record is reconciliation evidence, never proof of prior intent.
    trust for the exact checkout and planned harness as the section above
    requires: record it with `worktree-trust` before `agent start` when the
    harness has a config or flag mechanism, or from startup evidence as
-   described above. Start the worker with
+   described above. An `agy` role takes its trust from its launch argv: pass the
+   created worktree as `agy_worktrees.<role>` to `deliver-runtime profiles`,
+   record `worktree-trust` with `method: "native-flag"` before `agent start`,
+   and launch the worker with the argv that call returned. Start it with
    `herdr agent start NAME --kind KIND --pane PANE --timeout 30000 -- ARGV...`.
    Names are unique and at most 32 characters. Save actual harness session ID
    after readiness. agy reports its session only when it receives a prompt, so
