@@ -9,6 +9,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCRIPT = (Path(__file__).resolve().parents[1] / 'skills/deliver/scripts'
@@ -201,7 +202,7 @@ class RuntimeTests(unittest.TestCase):
             record = self.call('create', {'state_root': str(root / 'state'), 'repo': str(repo),
                 'host': {'host': 'orca', 'session': 'runtime', 'pane': 'caller'},
                 'profiles': {'planner': {'harness': 'antigravity', 'model': 'chosen', 'effort': 'medium'}},
-                'base': 'main', 'branch': 'new'})
+                'base': 'main', 'branch': 'new'}, full=True)
             run = {**prior, 'run_id': record['run_id']}
             worktree = root / 'worker'
             self.git(repo, 'worktree', 'add', '-q', '-b', 'work', str(worktree), 'main')
@@ -611,6 +612,15 @@ class RuntimeTests(unittest.TestCase):
             attempts[-1]['runtime_receipts'] = receipts
             record['tasks']['build']['attempts'] = attempts
             (state / 'run.json').write_text(json.dumps(record))
+            # The mutation red comes first: the base runtime dumps all 42 attempts to stdout.
+            checkpoint = self.run_cli('checkpoint', {**run, 'stage': 'build',
+                                                     'evidence': 'fixture checkpoint',
+                                                     'host': {'host': 'herdr', 'session': 'fixture',
+                                                              'pane': 'w1:p1'}})
+            self.assertEqual(checkpoint.returncode, 0, checkpoint.stderr)
+            self.assertLessEqual(len(checkpoint.stdout.encode()), 4096)
+            self.assertEqual(json.loads(checkpoint.stdout),
+                             {'run_id': run['run_id'], 'command': 'checkpoint', 'status': 'build'})
             result = self.run_cli('summary', run)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertLessEqual(len(result.stdout.encode()), 4096)
@@ -633,14 +643,6 @@ class RuntimeTests(unittest.TestCase):
             self.assertNotIn('tasks', receipt)
             third = json.loads(self.run_cli('task', {**run, 'task': 'third'}).stdout)
             self.assertEqual((third['status'], third['task']), ('created', 'third'))
-            checkpoint = self.run_cli('checkpoint', {**run, 'stage': 'build',
-                                                     'evidence': 'fixture checkpoint',
-                                                     'host': {'host': 'herdr', 'session': 'fixture',
-                                                              'pane': 'w1:p1'}})
-            self.assertEqual(checkpoint.returncode, 0, checkpoint.stderr)
-            self.assertLessEqual(len(checkpoint.stdout.encode()), 4096)
-            self.assertEqual(json.loads(checkpoint.stdout),
-                             {'run_id': run['run_id'], 'command': 'checkpoint', 'status': 'build'})
             self.assertEqual([row['id'] for row in json.loads(self.run_cli('summary', run).stdout)['gates']],
                              ['task:build', 'task:second', 'task:third', 'acceptance:reviewer'])
             self.assertEqual(len(self.show(run)['tasks']['build']['attempts']), 42)
@@ -715,6 +717,11 @@ class RuntimeTests(unittest.TestCase):
                              'Error: summary exceeds 4096 bytes; inspect with show --full\n')
             # The diagnostic is stable and names the full inspection; no partial gate list.
             self.assertEqual(self.run_cli('summary', run).stderr, refused.stderr)
+            # `summary` has no full view: the flag cannot skip its budget, and show --full is the way in.
+            full_summary = self.run_cli('summary', run, '--full')
+            self.assertNotEqual(full_summary.returncode, 0)
+            self.assertEqual(full_summary.stdout, '')
+            self.assertEqual(full_summary.stderr, refused.stderr)
             compact = self.run_cli('show', run)
             self.assertNotEqual(compact.returncode, 0)
             self.assertEqual(compact.stdout, '')
@@ -737,6 +744,46 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(len(record['tasks']), len(names) + 2)
             self.assertEqual([name for name in record['tasks'] if name.startswith('after-overflow')],
                              ['after-overflow', 'after-overflow-2'])
+
+    def test_summary_gates_cover_aged_settlements_and_selected_qa_without_a_branch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo, run = self.setup_run(root, settled_bound_s=1)
+            payload = self.stage_task(root, repo, run, 'build', pane='w2:p1')
+            self.seal_task(payload, verify=False)
+            state = Path(run['state_root']) / run['run_id'] / 'run.json'
+            record = json.loads(state.read_text())
+            attempt = record['tasks']['build']['attempts'][0]
+            attempt['reported_at'] = (datetime.now(timezone.utc)
+                                      - timedelta(seconds=99999)).isoformat()
+            record['tasks']['build']['verified'] = True
+            state.write_text(json.dumps(record))
+            summary = json.loads(self.run_cli('summary', run).stdout)
+            settled = [gate for gate in summary['gates'] if gate['id'].startswith('settled:build/')]
+            # A verified task's aged attempt still blocks checkpoint, so summary names it.
+            self.assertEqual([gate['id'] for gate in settled], ['settled:build/' + attempt['id']])
+            self.assertTrue(settled[0]['status'].startswith('reported '))
+            self.assertGreaterEqual(int(settled[0]['status'].split()[1].rstrip('s')), 99900)
+            refusal = self.call('checkpoint', {**run, 'stage': 'build',
+                                               'evidence': 'fixture checkpoint',
+                                               'host': {'host': 'herdr', 'session': 'fixture',
+                                                        'pane': 'w1:p1'}}, ok=False)
+            self.assertIn('settled attempt needs processing', refusal)
+            self.assertIn(attempt['id'], refusal)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo, existing = self.setup_run(root)
+            run = {'state_root': str(root / 'state'), 'run_id': self.call('create', {
+                'state_root': str(root / 'state'), 'repo': str(repo), 'base': 'main',
+                'branch': 'branch-not-created', 'host': self.show(existing)['host'],
+                'approved': {'brief': 'fixture', 'plan': 'fixture', 'seams': ['CLI'],
+                             'qa': 'QA selected'},
+                'profiles': FIXTURE_PROFILES})['run_id']}
+            gates = json.loads(self.run_cli('summary', run).stdout)['gates']
+            # A missing integration ref opens both selected acceptance gates, not only the reviewer.
+            self.assertEqual(gates, [
+                {'id': 'acceptance:reviewer', 'status': 'integration branch missing'},
+                {'id': 'acceptance:qa', 'status': 'integration branch missing'}])
 
     def record_worktree_trust(self, payload, worktree, harness='codex', method='harness-config',
                               evidence=None):
@@ -2244,7 +2291,7 @@ class RuntimeTests(unittest.TestCase):
                                           'host': {'host': 'orca', 'session': 'runtime',
                                                    'pane': 'caller'}, 'orca_contract': 1,
                                           'profiles': {}, 'base': 'main', 'branch': 'main',
-                                          'purpose': 'delivery'})
+                                          'purpose': 'delivery'}, full=True)
             run = {**prior, 'run_id': record['run_id']}
             self.assertEqual(record['gate_contract'], 2)
             self.call('checkpoint', {**run, 'stage': 'ship', 'evidence': 'contract-1 recovery run',
@@ -2379,6 +2426,29 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(record['branch'], 'deliver-new')
             self.assertEqual(self.git(repo, 'branch', '--list', 'deliver-new'), '')
 
+    def test_create_receipt_is_bounded_unless_full_is_requested(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo, _ = self.setup_run(root)
+            approved = {'brief': 'é' * 6000}
+            payload = {'state_root': str(root / 'state'), 'repo': str(repo),
+                       'host': {'host': 'herdr', 'session': 'fixture', 'pane': 'w1:p1'},
+                       'approved': approved, 'profiles': FIXTURE_PROFILES,
+                       'base': 'main', 'branch': 'main'}
+            created = self.run_cli('create', payload)
+            self.assertEqual(created.returncode, 0, created.stderr)
+            self.assertLessEqual(len(created.stdout.encode()), 4096)
+            receipt = json.loads(created.stdout)
+            self.assertEqual((receipt['command'], receipt['status'], receipt['branch']),
+                             ('create', 'created', 'main'))
+            self.assertEqual(receipt['repo'], str(repo.resolve()))
+            self.assertNotIn('approved', receipt)
+            record = self.show({'state_root': str(root / 'state'), 'run_id': receipt['run_id']})
+            self.assertEqual(record['approved'], approved)
+            full = self.run_cli('create', {**payload, 'branch': 'full-view'}, '--full')
+            self.assertEqual(full.returncode, 0, full.stderr)
+            self.assertEqual(json.loads(full.stdout)['approved'], approved)
+
     def test_draft_run_can_plan_before_recording_user_approval(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2386,7 +2456,7 @@ class RuntimeTests(unittest.TestCase):
             original = self.show(existing)
             record = self.call('create', {'state_root': str(root / 'state'), 'repo': str(repo),
                                          'base': 'main', 'branch': 'draft',
-                                         'host': original['host'], 'profiles': {}})
+                                         'host': original['host'], 'profiles': {}}, full=True)
             run = {**existing, 'run_id': record['run_id']}
             self.assertEqual(record['approved'], {})
             worktree = root / 'planner'
@@ -2861,7 +2931,8 @@ class RuntimeTests(unittest.TestCase):
     def test_wait_bounds_serialized_output(self):
         # A multibyte tail escapes to six bytes per character in JSON, so the 4000
         # character cap alone can blow the serialized budget.
-        pane = 'é' * 3000
+        pane = ('\n'.join(f'line-{index:03d} ' + 'é' * 40 for index in range(150))
+                + '\nNEWEST-SENTINEL-FAILURE')
         _, run, _, _, payload = self.wait_fixture(pane, status='idle')
         attempt = self.show(payload)['tasks']['build']['attempts'][0]
         first = self.run_cli('wait', {**payload, 'timeout_s': 10})
@@ -2872,8 +2943,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(receipt['report_path'], attempt['report_path'])
         self.assertTrue(receipt['truncated'])
         self.assertTrue(receipt['tail_truncated'])
-        self.assertTrue(pane.startswith(receipt['tail']))
-        self.assertEqual(set(receipt['tail']), {'é'})
+        # Clipping keeps the newest diagnostic, not the oldest lines of the pane.
+        self.assertTrue(receipt['tail'].endswith('NEWEST-SENTINEL-FAILURE'))
+        self.assertNotIn('line-110', receipt['tail'])
         # The second read of the same attempt replays the bounded receipt, not a poll loop.
         second = self.run_cli('wait', {**payload, 'timeout_s': 10})
         self.assertEqual(second.returncode, 0, second.stderr)
@@ -2881,7 +2953,18 @@ class RuntimeTests(unittest.TestCase):
         replay = json.loads(second.stdout)
         self.assertEqual((replay['state'], replay['report_path'], replay['truncated']),
                          (receipt['state'], receipt['report_path'], True))
+        self.assertTrue(replay['tail'].endswith('NEWEST-SENTINEL-FAILURE'))
         self.assertEqual(self.show(payload)['tasks']['build']['attempts'][0]['waits'], 2)
+        # A failed pane read can carry an operator-sized stderr; it is clipped too.
+        _, _, _, _, payload = self.wait_fixture(read_error='é' * 3000 + 'NEWEST-ERROR')
+        failed = self.run_cli('wait', payload)
+        self.assertEqual(failed.returncode, 0, failed.stderr)
+        self.assertLessEqual(len(failed.stdout.encode()), 4096)
+        detail = json.loads(failed.stdout)
+        self.assertTrue(detail['truncated'])
+        self.assertTrue(detail['tail_truncated'])
+        self.assertTrue(detail['tail_error'].endswith('NEWEST-ERROR'))
+        self.assertNotIn('tail', detail)
 
 
 if __name__ == '__main__':
