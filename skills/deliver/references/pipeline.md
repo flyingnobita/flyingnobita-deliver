@@ -25,14 +25,14 @@ the entire plan again. Answer plan-settled ownership questions in the packet.
 
 A report's `questions` list holds only genuine blockers: a non-empty legacy
 string, or an object with `question`/`text`. `validate-report`, `report` and
-`orca-report` refuse an explicitly nonblocking entry (`blocking: false`,
-`nonblocking: true`, `kind: note|info|informational|nonblocking`) and an entry
-whose `decision`/`decision_key`/`settled_decision` names an approved decision
-(`approved` keys, `approved.decisions` or `completion_scope`), including
-`qa: false` for an explicit QA skip. Informational observations go in optional
-`notes` (non-empty strings or `{text|note}` objects); notes never block
-`verify`/`orca-verify`, and Orca carries them into the persisted report. Legacy
-string questions and reports without `notes` keep working.
+`orca-report` refuse the one structured nonblocking marker (`blocking: false`)
+and an entry whose string `decision` names an approved decision (`approved`
+keys, `approved.decisions` or `completion_scope`), including `qa: false` for an
+explicit QA skip. Unrecognized legacy shapes, such as alias markers or a
+non-string `decision`, stay pending questions. Informational observations go
+in optional `notes` (non-empty strings or `{text|note}` objects); notes never
+block `verify`/`orca-verify`, and Orca carries them into the persisted report.
+Legacy string questions and reports without `notes` keep working.
 
 For Herdr's native `report`/`verify` tasks, include the structured
 [test evidence contract](test-evidence.md) in an implementer's brief. Record

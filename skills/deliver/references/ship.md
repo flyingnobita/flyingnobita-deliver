@@ -68,18 +68,26 @@ The runtime records and validates evidence; it never publishes, deploys or
 writes to the tracker.
 
 1. Before pushing, run `deliver-runtime publication-check` with `head` (the
-   final branch commit), the exact `pr_title`, `pr_body`, outgoing
-   `commit_messages`, the exact `merge_message` and every affected `issues`
-   number. Use `dry_run: true` first. A GitHub closing reference
+   final branch commit), the exact `pr_title`, `pr_body`, the exact
+   `merge_message` and every affected `issues` number. The runtime derives the
+   outgoing commit messages from `baseline..head`; a supplied
+   `commit_messages` list is checked against them, never trusted on its own.
+   Use `dry_run: true` first. A GitHub closing reference
    (`Fixes/Closes/Resolves #N` or an issue URL) in any of those texts is
-   refused, and each listed issue needs a nonclosing reference. Re-run it
-   after the head or any text changes.
+   refused, and each listed issue needs a nonclosing reference. This is the
+   push authorization preflight, separate from the post-merge checkpoint
+   below: re-run it whenever the head or any text changes, including a PR that
+   rolls over to a later head.
 2. Push, open the PR and merge as above, then record `approved.landing_ref`.
    Run `checkpoint` `stage: "ship"` with the exact merged commit
    (`merged_commit`, including a squash commit) and the revalidated host. The
-   runtime confirms it is on the destination and records `deploy.target`; only
-   now may the run surface `Waiting on you - say deploy`. A retry with the same
-   target keeps an already verified deployment.
+   runtime requires the exact published head while the branch exists, the
+   landed commit's tree to equal the checked publication tree, and a landed
+   message equal to the checked `merge_message` (or Git's own `Merge ...`
+   message), then records `deploy.target`; only now may the run surface
+   `Waiting on you - say deploy`. A later destination advance never retargets
+   that record. A retry with the same target keeps an already verified
+   deployment.
 3. On the user's deploy authorization, run `deploy-approve` with the target
    commit and the user's evidence. Deploy, then run `deploy-verify` with green
    `{command, exit_code: 0, commit}` checks for that exact target.
@@ -112,6 +120,10 @@ resolution as its own verified commit:
    on `M_merge`, then take fresh `reviewer` (`purpose: acceptance`) and, when
    QA was selected, `qa` acceptance seals covering `M_merge^{tree}` before
    `ship`/`complete`.
+5. Verify `M_merge` includes the previous delivery tip
+   (`git merge-base --is-ancestor P_branch M_merge`) and fast-forward the run
+   branch to that two-parent commit with `git merge --ff-only M_merge`. The
+   combined commit, not a rewritten branch, is what ships.
 
 ## Upstream repo
 
