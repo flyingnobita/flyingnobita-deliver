@@ -240,7 +240,9 @@ of a harness with no trust dialog. Record both before `prompt` or
 Records are append-only and scoped to one checkout and the attempt's planned
 harness. `prompt` and `dispatch-intent` refuse an attempt until a matching record
 exists, so record the planned profile first and give a profile switch to another
-harness its own record. A later attempt in the same checkout reuses its record.
+harness its own record. A later attempt of the same task in the same checkout
+reuses its record. Records are kept per task, so a new task in that checkout,
+such as a rebase or a second review, needs its own record.
 
 Verified trust stores, checked 2026-11-12: Claude Code 2.1.322 keeps
 `projects["<absolute checkout path>"].hasTrustDialogAccepted` in
@@ -264,6 +266,10 @@ without a dialog. For each later checkout, confirm it resolves under the
 accepted parent and that the visible startup clears the trust check. Record
 `operator-accepted` for the exact checkout with evidence of the accepted
 parent path and the observed startup.
+
+Pi 1.9.1 showed no dialog on 2026-12-13 in a fresh worktree whose repository
+has no project `.pi` directory and no covering `~/.pi/agent/trust.json` entry;
+that startup was recorded `not-required` after the same visible-pane check.
 
 agy is trusted by flag. agy 1.5.30, verified 2026-12-13, starts in a fresh
 worktree under `--settings '{"trustedWorkspaces":["<absolute worktree
@@ -289,8 +295,10 @@ priming prompt in the startup sequence below.
 ## Native operations
 
 **Fail closed:** gate delivery workspace/worker Herdr mutations on a successful `operation-intent`
-write for its exact target. In a shell block, use `set -euo pipefail` and an
-explicit `if` or `&&` dependency between recording and mutation. An absent
+write for its exact target. In a shell block, make the mutation depend on the
+recording with an explicit `if` or `&&`. Do not rely on `set -euo pipefail`:
+in Claude Code's Bash tool (zsh 5.9.2, observed 2026-12-13) it has no effect,
+even on a plain `false`, though a fresh `bash -c` or `zsh -c` honours it. An absent
 input file, rejected write or nonzero helper exit stops the mutation. After a
 permission denial, rebuild and validate the intended input before continuing;
 a later record is reconciliation evidence, never proof of prior intent.
