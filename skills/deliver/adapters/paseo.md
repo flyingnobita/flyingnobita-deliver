@@ -39,7 +39,12 @@ dispatch, create a private run directory outside the workspaces,
 - `<ticket>-verify.md`: the orchestrator's commands, output paths and result.
 
 These replace `create`/`approve`, `report`, `rebased`, `verify` and
-`checkpoint`. Retain the directory after cleanup.
+`checkpoint`. Retain the directory after cleanup. `<ticket>-report.md`
+separates genuine blocking questions from informational notes
+([contract](../references/pipeline.md#worker-questions-and-notes)). For a
+`live-deploy` run, record the publication payload, exact merged commit, user
+deploy authorization, target checks and tracker read-back in `run.md`, matching
+the runtime's [stage gates](../references/run-record.md#stage-gates).
 
 Paseo has no runtime gate, so the run note carries the equivalent record. Append
 `continuation` entries with a unique id, `owner`, `next_observation`,
@@ -49,6 +54,20 @@ limitation; only an observed settlement closes it. Never claim a native wake-up
 without having observed one. A partial or `leave` run stays a legitimate end
 state; a completed delivery needs the review sealed on the final tree and QA's
 seal when QA ran.
+
+## QA driver
+
+Paseo has no runtime record, so run the shipped QA checks yourself and keep their
+evidence in `<ticket>-verify.md`:
+
+- Run `python3 <deliver skill>/scripts/deliver-runtime.py qa-preflight` with the driver
+  and its preflight argv before any live run; a failed preflight blocks the live one.
+- Run the live driver yourself with the same declared environment and its own
+  `qa<work-id>-` scratch; `deliver-qa-process.py` runs one foreground owned child when
+  the driver needs the identity-checked fallback.
+- Record the replay id, the expected owned resources and their observed cleanup, any
+  unrelated inventory change left unattributed, and the driver hash in the verify file.
+
 
 ## Operations
 

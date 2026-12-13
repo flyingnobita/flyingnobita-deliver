@@ -2,11 +2,19 @@
 
 - Dec-13, 2026 - 08:34 AM +08 - Record four gotchas from the DLV-58 run in the Herdr adapter and ship reference: worktree-trust records are per task, `set -euo pipefail` has no effect in Claude Code's Bash tool so fail-closed blocks need explicit `if`/`&&`, Pi 1.9.1 showed no trust dialog in a worktree without a project `.pi` directory, and `approve` for `landing_ref` must resend the brief, plan and seams.
 
+- Dec-13, 2026 - 5:37 AM +08 - Require the landed live-deploy commit message to equal the checked `merge_message` exactly, so a regular merge whose message merely starts with `Merge ` is refused like any other unchecked landing text (DLV-54 #60).
+
+- Dec-13, 2026 - 5:26 AM +08 - Hold the live-deploy gates against caller text and older commits: always derive outgoing commit messages from Git (a supplied list must match), require the landed commit tree and message to match the checked publication and the exact published head while the branch exists, refuse a scope demotion through `approve`, keep reviewer/QA seals on the recorded publication tree after cleanup, and reject malformed issue lists and noncanonical question markers (DLV-54 #60, DLV-55 #61).
+
+- Dec-13, 2026 - 05:20 AM +08 - Preflight a QA driver before any live run and seal QA acceptance only with a fresh, runtime-observed cleanup receipt: `deliver-runtime qa-preflight`/`qa-launch` check shell and declared Python syntax, required env and the argv/env/scratch round trip, then run `live_args` through the new foreground owned-child `deliver-qa-process.py`, which rechecks boot, UID, start and marker identity before any fallback signal; `verify` and `orca-verify` reject stale or foreign receipts, uncleaned owned resources and harness failures while preserving unattributed unrelated inventory changes (DLV-43 #47).
+
 - Dec-13, 2026 - 05:04 AM +08 - Let `deliver-runtime profiles` take an `agy_worktrees` binding per role and append `--settings '{"trustedWorkspaces":["<resolved worktree>"]}'` to that `agy` role's argv, so a fresh Herdr worktree starts already trusted when the orchestrator records `worktree-trust` with `method: "native-flag"` before `agent start` (DLV-58 #64).
 
 - Dec-13, 2026 - 05:02 AM +08 - Remove the `deliver` plan-approval stop: the orchestrator checks the plan, its slices and seams against the code and the confirmed brief, records `approve` from that check plus the user's brief confirmation before any build task, and proceeds without a user stop for destructive slices and single-unit-to-ticket-graph splits alike; the final report names the slices and seams built.
 
 - Dec-13, 2026 - 05:00 AM +08 - Keep delivery-runtime observation cheap: `summary` and a compact `show` read one atomic snapshot without the writer lock inside 4096 bytes of stdout, mutating commands including `create` return the changed entity's IDs and paths (`--full` keeps the old whole record), `wait` keeps the newest excerpt bytes inside the same budget with an explicit `truncated` signal, and every role report ends with a bounded result block (DLV-39, #43).
+
+- Dec-13, 2026 - 04:56 AM +08 - Add `completion_scope` with a live-deploy publication check (no closing references before merge), an exact merged deployment target, target-bound deploy authorization and verification, and tracker closure only after the read-back; reject nonblocking or already-settled worker questions and carry informational notes; document browser-API checks against resolved build targets and the two-parent merge landing route with inherited test provenance (DLV-54 #60, DLV-55 #61, DLV-56 #62, DLV-57 #63).
 
 - Dec-13, 2026 - 12:20 AM +08 - Track this repository's work in GitHub Issues linked to the Kaneo `DLV` board by default, with a filing recipe in `docs/agents/issue-tracker.md`, and let Deliver take a default tracker from the user's global instructions instead of asking.
 

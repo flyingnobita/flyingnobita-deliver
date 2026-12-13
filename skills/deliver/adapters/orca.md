@@ -58,6 +58,14 @@ For setup or standalone review, use the purpose and approval fields in
 [run-record.md](../references/run-record.md). `setup` jobs use role `smoke`
 with the selected profile and a no-edit contract; they never gain build approval.
 
+A `live-deploy` run uses the same runtime gates: `publication-check` before
+publishing, the exact destination merged commit at the `ship` checkpoint,
+`deploy-approve` on the user's authorization, `deploy-verify` for that target,
+and `tracker-close` before the tracker write with its read-back afterwards
+([stage gates](../references/run-record.md#stage-gates)). `orca-report` applies
+the same [questions and notes](../references/pipeline.md#worker-questions-and-notes)
+contract as a native report.
+
 State defaults to `~/.local/state/flyingnobita-deliver/<run_id>/run.json`.
 Save brief, plan, approvals and reports beside it, outside project commits.
 For a delivery, use `approve` only after the user's brief confirmation at the grilling stop and the orchestrator's check of the plan and seams against the code. `checkpoint` records
@@ -148,6 +156,9 @@ All commands take JSON on stdin and include delivery `run_id` and optional
    recorded one), revalidated runtime ID as `host`
    and command/result `evidence` plus the contract's structured `verification`. A failed report, pending question, dirty tree
    or changed HEAD cannot pass. Gate status is distinct from native success.
+   For a QA acceptance packet, also pass `cleanup_receipt:{path, sha256}` from
+   `qa-launch` for this job and commit ([qa.md](../references/qa.md#driver-preflight-launch-and-cleanup-receipt));
+   a stale replay, another job's receipt or an uncleaned owned resource is refused.
    The seal carries the packet's typed `purpose` and the tree of that commit; a
    final review is `purpose:"acceptance"` on the `reviewer` profile, QA is
    `purpose:"acceptance"` on the `qa` profile, and shipping needs the reviewer's

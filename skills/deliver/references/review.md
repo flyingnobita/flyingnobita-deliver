@@ -24,9 +24,21 @@ is findings plus evidence; worker completion is not a clean-review verdict.
    A claim that something renders, compiles, parses or starts names the
    command the reviewer ran to observe it, run on the unmodified source; a
    claim with no such command is unverified and stays out of the verdict.
+   When the change adds or alters a browser/Web/DOM/JS/CSS API, resolve the
+   project's actual browser and build targets from repository config
+   (`build.target`, browserslist, `tsconfig.json`, the bundler target or the
+   framework default), then compare each new API with its minimum supported
+   version. Record the resolved target range, the API's minimum version and
+   whether the call sits on a normal or a guarded path. MDN
+   browser-compat-data is the minimum-version source; for example
+   `URL.canParse` needs Safari 17.0, so Safari 16.4 in the target range makes
+   an unguarded normal-path call must-fix.
 2. Read its evidence and classify findings:
    - **Must-fix:** a documented standard violation or missing, unrequested or
-     wrong spec behavior.
+     wrong spec behavior; also an unsupported browser API on a normal
+     execution path with no verified runtime guard, fallback or polyfill for
+     the resolved target range, even when modern local browsers, Node, jsdom
+     or TypeScript pass.
    - **Mention:** judgement-call smells, unless a small repair is inside the plan.
    A finding changing scope returns to the user before edits.
    Each role report's [result block](pipeline.md#result-block) carries at most

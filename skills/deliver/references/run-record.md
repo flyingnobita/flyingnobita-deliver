@@ -57,6 +57,22 @@ record explicitly created with `orca_contract: 1` also keeps those gates: that
 contract carries no typed packet and cannot seal an acceptance, and it exists
 only to recover an existing run.
 
+New runs record `qa_contract: 1`. `attempt`, `followup` and `handoff` on a `qa`
+task, and `orca-intent` for a `qa` job, record `created_at` and a `qa_nonce`.
+`qa-launch` reserves `latest_qa_replay_id` before the live work, binds the receipt to
+that attempt or job, its dispatch, the observed commit and the nonce, appends
+`{path, sha256, replay_id, recorded_at, launched}` under the attempt's or job's
+`qa_cleanup_receipts`, and records an observed `qa-cleanup` artifact in the run's
+`receipts` directory. `verify` on a `qa` acceptance task, and `orca-verify` on a `qa`
+acceptance packet in an Orca contract-2 run, require `cleanup_receipt:{path, sha256}`:
+a newer replay invalidates earlier receipts even when it fails, and another attempt's
+or job's receipt, a different commit or nonce, uncleaned owned resources, a present
+scratch path, an unverified signal or a recorded harness failure is refused.
+A nonzero or signalled live child, a changed driver or declared payload, and a failed
+preflight are harness failures: the receipt retains the observed cleanup inventory and
+still refuses. Unattributed `unrelated_changes` are preserved. Historical records
+without `qa_contract` verify as before.
+
 A task's `purpose` types what its verification proves: `preparation`,
 `findings`, `implementation` or `acceptance` (default `implementation`).
 `verify` seals that purpose, the commit, its tree and the checks it saw. Only an
@@ -98,12 +114,46 @@ A `ship` or `complete` checkpoint also refuses when:
   or `unavailable`; it cannot close any other uncertain native mutation;
 - a delivery run has no accepted `reviewer` seal whose tree equals the run's
   integration tree. A merge or squash with the same tree is accepted even though
-  the commits differ. The tree is the tip of the run branch, or the
-  `approved.landing_ref` recorded after a merge removed that branch; there is no
-  checkout-`HEAD` fallback. A run that began before this gate ships by verifying
+  the commits differ. The tree is the tip of the run branch; when cleanup
+  removed a `live-deploy` run's branch, it is the recorded publication tree
+  while `approved.landing_ref` still resolves. Otherwise it is the
+  `approved.landing_ref` tree; there is no checkout-`HEAD` fallback. A run that
+  began before this gate ships by verifying
   an acceptance task now, because an older verified task cannot be resealed;
 - `approved.qa` names a QA target and no accepted final-tree `qa` seal exists;
 - the checkpoint is `complete` and a continuation is still pending.
+
+`completion_scope` (`code-only` or `live-deploy`) is recorded by `create` or
+`approve` and preserved by later approvals; a `live-deploy` scope cannot be
+demoted to `code-only` through `approve`. A record without it behaves as
+code-only. A `live-deploy` run adds:
+
+- a pre-publication gate. `publication-check` validates the exact
+  `pr_title`, `pr_body`, the outgoing commit messages (always derived from
+  `baseline..head`; a supplied `commit_messages` list must match them) and
+  `merge_message` for a GitHub closing reference, and requires a nonclosing
+  reference to every required `issues` number. It records the head, tree and
+  payload digest; `dry_run: true` only validates. This is the push
+  authorization preflight, separate from the post-merge stop: re-run it after
+  the head or any text changes, including a PR that rolls over to a later head.
+- a post-merge stop. The `ship` checkpoint requires that record, takes the
+  exact merged `merged_commit` on the destination (`approved.landing_ref`) and
+  records it as `deploy.target`. While the run branch exists it must still be
+  the exact published head; the landed commit's tree must equal the publication
+  tree and its message must equal the checked `merge_message` exactly, a regular
+  merge included. With the branch already removed, the landing ref must be
+  recorded. It sets `deploy.handoff: "Waiting on you - say deploy"` until
+  verification. Only after this checkpoint is the merge verified for the run. A
+  later destination advance never retargets the record; a retry with the same
+  target keeps an already verified deployment.
+- deployment evidence tied to that target. `deploy-approve` records the user's
+  deploy authorization and `deploy-verify` records green
+  `{command, exit_code: 0, commit}` checks for the target commit. `tracker-close`
+  and the `complete` checkpoint refuse a pending, approved-but-unverified,
+  mismatched or stale target (the run branch moved). `tracker-close` first
+  records the authorized write, then reports `status: closed` only with the
+  observed tracker `read_back`. None of these commands deploys, publishes or
+  writes to the tracker.
 
 ## Continuations
 
