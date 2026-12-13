@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavior tests through deliver-runtime's JSON CLI."""
+"""Behavior tests through deliver-runtime's JSON CLI, plus delivery doc guards."""
 import fcntl
 import json
 import hashlib
@@ -370,6 +370,78 @@ class RuntimeTests(unittest.TestCase):
                                           '--dangerously-skip-permissions'])
         for override in [{'mode': 'full-access'}, {'effort': 'magic'}]:
             self.call('profiles', {'defaults': {'implementer': {**agy, **override}}}, ok=False)
+
+    def test_agy_worktree_binding_adds_trusted_workspaces_settings_and_coexists_with_opencode(self):
+        def agy(mode='dangerously-skip-permissions'):
+            return {'harness': 'agy', 'model': 'gemini-3.8-flash-high', 'effort': 'high', 'mode': mode}
+        opencode = {'harness': 'opencode', 'model': 'deepseek/deepseek-flash', 'effort': 'high',
+                    'mode': 'default'}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            worktree, other = root / 'worktree with spaces', root / 'other'
+            worktree.mkdir()
+            other.mkdir()
+            (root / 'file').write_text('not a directory')
+            settings = ['--settings', '{"trustedWorkspaces":["' + str(worktree.resolve()) + '"]}']
+            for mode, flags in [('dangerously-skip-permissions', ['--dangerously-skip-permissions']),
+                                ('plan', ['--mode', 'plan']),
+                                ('auto', ['--mode', 'auto']),
+                                ('accept-edits', ['--mode', 'accept-edits'])]:
+                base = ['--model', 'gemini-3.8-flash-high', '--effort', 'high', *flags]
+                bound = self.call('profiles', {'defaults': {'implementer': agy(mode)},
+                                               'agy_worktrees': {'implementer': str(worktree)}})['implementer']
+                self.assertEqual(bound['argv'], [*base, *settings])
+                self.assertEqual(bound['profile'], agy(mode))
+                self.assertFalse(bound['availability_verified'])
+                self.assertEqual(self.call('profiles', {'defaults': {'implementer': agy(mode)},
+                                                        'agy_worktrees': {}})['implementer']['argv'], base)
+                self.assertEqual(self.call('profiles', {'defaults': {'implementer': agy(mode)}})
+                                 ['implementer']['argv'], base)
+            dotted = self.call('profiles', {'defaults': {'qa': agy('plan')}, 'agy_worktrees': {
+                'qa': str(root / 'other' / '..' / 'worktree with spaces')}})['qa']
+            self.assertEqual(dotted['argv'], ['--model', 'gemini-3.8-flash-high', '--effort', 'high',
+                                              '--mode', 'plan', *settings])
+            for binding in (None, [], 'worktree', 3, True):
+                error = self.call('profiles', {'defaults': {'planner': agy()},
+                                               'agy_worktrees': binding}, ok=False)
+                self.assertIn('agy worktree bindings must be an object', error)
+            for path in (None, 3, True, [], {}, '', 'worktree', './worktree',
+                         str(root / 'missing'), str(root / 'file')):
+                error = self.call('profiles', {'defaults': {'planner': agy()},
+                                               'agy_worktrees': {'planner': path}}, ok=False)
+                self.assertNotIn('Traceback', error)
+                self.assertIn('agy worktree directory must exist and be absolute', error)
+            for role, other_profile in [
+                    ('planner', None), ('planner', FIXTURE_PROFILE),
+                    ('implementer', {'harness': 'codex', 'model': 'gpt-6.1-sol',
+                                     'effort': 'medium', 'mode': 'auto'}),
+                    ('reviewer', {'harness': 'claude', 'model': 'claude-opus-5-5',
+                                  'effort': 'high', 'mode': 'plan'}),
+                    ('qa', opencode)]:
+                payload = {'agy_worktrees': {role: str(worktree)}}
+                if other_profile:
+                    payload['defaults'] = {role: other_profile}
+                error = self.call('profiles', payload, ok=False)
+                self.assertNotIn('Traceback', error)
+                self.assertIn('agy worktree binding has no matching agy role', error)
+            session = {'id': 'ses_owned', 'model': {'providerID': 'deepseek', 'id': 'deepseek-flash',
+                                                    'variant': 'high'},
+                       'location': {'directory': str(other)}}
+            binding = {'directory': str(other), 'session': session}
+            roles = {'planner': agy('plan'), 'implementer': opencode}
+            both = self.call('profiles', {'defaults': roles, 'agy_worktrees': {'planner': str(worktree)},
+                                          'opencode_sessions': {'implementer': binding}})
+            self.assertEqual(both['planner']['argv'], ['--model', 'gemini-3.8-flash-high', '--effort',
+                                                       'high', '--mode', 'plan', *settings])
+            self.assertEqual(both['implementer']['argv'], ['--session', 'ses_owned'])
+            unbound = self.call('profiles', {'defaults': roles,
+                                             'opencode_sessions': {'implementer': binding}})
+            self.assertEqual(unbound['planner']['argv'], ['--model', 'gemini-3.8-flash-high',
+                                                          '--effort', 'high', '--mode', 'plan'])
+            self.assertEqual(unbound['implementer']['argv'], ['--session', 'ses_owned'])
+            error = self.call('profiles', {'defaults': {'planner': agy()},
+                                           'opencode_sessions': {'planner': binding}}, ok=False)
+            self.assertIn('OpenCode session binding has no matching OpenCode role', error)
 
     def test_herdr_project_roles_read_host_tables_and_warn_on_legacy_layout(self):
         defaults = tomllib.loads((SCRIPT.parents[1] / 'references/herdr-profiles.toml').read_text())
@@ -2965,6 +3037,74 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(detail['tail_truncated'])
         self.assertTrue(detail['tail_error'].endswith('NEWEST-ERROR'))
         self.assertNotIn('tail', detail)
+
+
+REPO = Path(__file__).resolve().parents[1]
+ACTIVE_DOCS = ('skills/deliver/SKILL.md', 'README.md', 'examples/first-delivery.md',
+               'GLOSSARY.md', 'skills/deliver-setup/SKILL.md',
+               'skills/deliver-implement/SKILL.md', 'skills/deliver-review/SKILL.md',
+               'skills/deliver/agents/openai.yaml')
+ACTIVE_DOC_GLOBS = ('skills/deliver/adapters/*.md', 'skills/deliver/references/*.md',
+                    'skills/deliver-retro/references/*.md')
+PLAN_APPROVAL_STOP_PATTERNS = (
+    'plan approval', '## 4. Plan stop', '#4-plan-stop', 'approve the plan', 'approve a plan',
+    'user approves the plan', 'user approves the split', 'at the plan stop',
+    'before the plan stop', 'after the plan stop', 'after plan approval',
+    'user-confirmed seams', 'seams the user confirmed', 'seams the user did not confirm',
+    'after their user stop', 'gets a plan and test seams approved', 'planning and review stops',
+    'planner before approval', 'brief/plan/seam approval',
+    'seams are already confirmed with the user')
+# deliver-setup keeps the runtime purpose separation wording; it is not a delivery stop.
+KEPT_PLAN_APPROVAL_TEXT = {'skills/deliver-setup/SKILL.md': ('plan approval',)}
+
+
+class DocGuardTests(unittest.TestCase):
+    def text(self, relative):
+        return (REPO / relative).read_text()
+
+    def active_docs(self):
+        relative_paths = list(ACTIVE_DOCS)
+        for pattern in ACTIVE_DOC_GLOBS:
+            relative_paths += [str(path.relative_to(REPO)) for path in sorted(REPO.glob(pattern))]
+        return relative_paths
+
+    def test_active_docs_have_no_plan_approval_stop(self):
+        docs = self.active_docs()
+        for required in ('skills/deliver/SKILL.md', 'README.md',
+                         'skills/deliver/references/pipeline.md',
+                         'skills/deliver/references/intake.md',
+                         'skills/deliver/adapters/herdr.md',
+                         'skills/deliver/adapters/orca.md',
+                         'skills/deliver-retro/references/checks.md'):
+            self.assertIn(required, docs)
+        for relative in docs:
+            text = self.text(relative)
+            for pattern in PLAN_APPROVAL_STOP_PATTERNS:
+                if pattern in KEPT_PLAN_APPROVAL_TEXT.get(relative, ()):
+                    continue
+                self.assertNotIn(pattern, text,
+                                 f'{relative} still describes the plan as a user stop: {pattern!r}')
+
+    def test_deliver_skill_requires_code_check_evidence_and_slice_seam_report(self):
+        skill = self.text('skills/deliver/SKILL.md')
+        self.assertIn('## 4. Plan\n', skill)
+        self.assertIn("the user's brief confirmation at the grilling stop", skill)
+        self.assertIn('your check of the plan and seams against the code', skill)
+        self.assertIn('a seam the brief or decisions do not support is a scope change', skill)
+        self.assertIn('You confirm the split against the brief and the code and proceed without a user stop',
+                      skill)
+        self.assertIn('a destructive slice proceeds without a plan-approval stop', skill)
+        report = skill.split('## 7. Report', 1)[1]
+        self.assertIn('the slices and seams built', report)
+        pipeline = self.text('skills/deliver/references/pipeline.md')
+        self.assertIn('../SKILL.md#4-plan)', pipeline)
+        self.assertNotIn('../SKILL.md#4-plan-stop', pipeline)
+
+    def test_kept_classes_and_runtime_approve_gate_stay_intact(self):
+        runtime = self.text('skills/deliver/scripts/deliver-runtime.py')
+        self.assertIn("('brief', 'plan', 'seams')", runtime)
+        self.assertIn('approved plan and seams or purpose-specific authorization required', runtime)
+        self.assertIn('ExitPlanMode', self.text('skills/deliver/adapters/herdr.md'))
 
 
 if __name__ == '__main__':

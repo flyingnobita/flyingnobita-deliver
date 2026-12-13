@@ -78,7 +78,8 @@ On "wrap up", stop dispatching new tickets and let active workers settle.
 Review and test the landed subset, report unresolved/skipped/human tickets and
 retain the integration workspace and evidence. Mark the run partial; do not
 ship it as satisfying the original brief. Shipping a smaller scope requires
-the user's revised brief and plan approval.
+the user's revised brief (a scope change stop) and an updated plan checked against
+it.
 
 On resume, validate host, approvals, integration SHA, ticket state and native
 workers. A resolved status alone is not proof its commit remains integrated.

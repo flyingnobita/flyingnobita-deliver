@@ -1,6 +1,12 @@
 # Changes
 
-- Dec-13, 2026 - 5:00 AM +08 - Keep delivery-runtime observation cheap: `summary` and a compact `show` read one atomic snapshot without the writer lock inside 4096 bytes of stdout, mutating commands including `create` return the changed entity's IDs and paths (`--full` keeps the old whole record), `wait` keeps the newest excerpt bytes inside the same budget with an explicit `truncated` signal, and every role report ends with a bounded result block (DLV-39, #43).
+- Dec-13, 2026 - 08:34 AM +08 - Record four gotchas from the DLV-58 run in the Herdr adapter and ship reference: worktree-trust records are per task, `set -euo pipefail` has no effect in Claude Code's Bash tool so fail-closed blocks need explicit `if`/`&&`, Pi 1.9.1 showed no trust dialog in a worktree without a project `.pi` directory, and `approve` for `landing_ref` must resend the brief, plan and seams.
+
+- Dec-13, 2026 - 05:04 AM +08 - Let `deliver-runtime profiles` take an `agy_worktrees` binding per role and append `--settings '{"trustedWorkspaces":["<resolved worktree>"]}'` to that `agy` role's argv, so a fresh Herdr worktree starts already trusted when the orchestrator records `worktree-trust` with `method: "native-flag"` before `agent start` (DLV-58 #64).
+
+- Dec-13, 2026 - 05:02 AM +08 - Remove the `deliver` plan-approval stop: the orchestrator checks the plan, its slices and seams against the code and the confirmed brief, records `approve` from that check plus the user's brief confirmation before any build task, and proceeds without a user stop for destructive slices and single-unit-to-ticket-graph splits alike; the final report names the slices and seams built.
+
+- Dec-13, 2026 - 05:00 AM +08 - Keep delivery-runtime observation cheap: `summary` and a compact `show` read one atomic snapshot without the writer lock inside 4096 bytes of stdout, mutating commands including `create` return the changed entity's IDs and paths (`--full` keeps the old whole record), `wait` keeps the newest excerpt bytes inside the same budget with an explicit `truncated` signal, and every role report ends with a bounded result block (DLV-39, #43).
 
 - Dec-13, 2026 - 12:20 AM +08 - Track this repository's work in GitHub Issues linked to the Kaneo `DLV` board by default, with a filing recipe in `docs/agents/issue-tracker.md`, and let Deliver take a default tracker from the user's global instructions instead of asking.
 

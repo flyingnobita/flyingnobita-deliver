@@ -60,7 +60,7 @@ with the selected profile and a no-edit contract; they never gain build approval
 
 State defaults to `~/.local/state/flyingnobita-deliver/<run_id>/run.json`.
 Save brief, plan, approvals and reports beside it, outside project commits.
-For a delivery, use `approve` only after actual brief/plan/seam approval. `checkpoint` records
+For a delivery, use `approve` only after the user's brief confirmation at the grilling stop and the orchestrator's check of the plan and seams against the code. `checkpoint` records
 stage/evidence; `show` reads a compact view of it and `show --full` recovers the
 whole record. A mutating command returns a compact receipt — `run_id`,
 `command`, `status` and the changed job's ID, plus its report path once one is
@@ -114,7 +114,7 @@ outcome, checks and report path, then idle. Implementers follow
 repository commit rules (or a configured custom commit skill); no worker pushes,
 deploys or uses old `orch-*`
 templates. Save planner output through `worker-read` when the profile cannot
-write a plan artifact; inspect and persist it before the plan stop.
+write a plan artifact; inspect and persist it before checking it against the code and brief and recording `approve`.
 
 ## Native evidence commands
 

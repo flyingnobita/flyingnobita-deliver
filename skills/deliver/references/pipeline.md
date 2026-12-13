@@ -1,6 +1,6 @@
 # Pipeline
 
-This follows Matt Pocock's implement workflow (`mattpocock-implement`, `mattpocock-implement-spec`) with the user's profiles: one implementer drives `mattpocock-tdd` at the seams approved at the plan stop, commits, and `mattpocock-code-review` reviews. Your own checks sit on top of it.
+This follows Matt Pocock's implement workflow (`mattpocock-implement`, `mattpocock-implement-spec`) with the user's profiles: one implementer drives `mattpocock-tdd` at the seams confirmed in the approved plan, commits, and `mattpocock-code-review` reviews. Your own checks sit on top of it.
 
 Roles and their profiles come from the adapter. Every role brief:
 
@@ -15,7 +15,7 @@ Roles and their profiles come from the adapter. Every role brief:
 - distinguishes plan-settled limitations from outstanding acceptance checks;
 - names fixture/source-mutating commands. Worker and independent checks use
   separate disposable copies, or an explicit serial handoff in one worktree;
-- names the checks to run: the plan's required test list by name ([plan stop](../SKILL.md#4-plan-stop)), plus every test that references a changed file. Your independent run uses the same set, never a narrower hand-picked one;
+- names the checks to run: the plan's required test list by name ([plan](../SKILL.md#4-plan)), plus every test that references a changed file. Your independent run uses the same set, never a narrower hand-picked one;
 - carries the pinned test environment recorded at the baseline (variables and
   tool paths, nothing inherited from your shell) and the known host hazards,
   such as tools that hang under a fake home. After each test command the worker
@@ -68,7 +68,7 @@ Verify each gate yourself in the work's workspace. A role's report tells you whe
 
 Start the implementer role. Its brief:
 
-- load `tdd` (or `mattpocock-tdd`) and work in vertical red-green slices, testing only at the seams listed in the approved plan; those seams are already confirmed with the user, so it starts without asking;
+- load `tdd` (or `mattpocock-tdd`) and work in vertical red-green slices, testing only at the seams listed in the approved plan; those seams are already confirmed against the brief and code, so it starts without asking;
 - run single test files as it goes, then the full suite, linters and the repo's pre-commit hooks at the end;
 - name every test group's kind from the [test evidence contract](test-evidence.md), exactly `behavioral`, `guard` or `bootstrap`. A group that tests a new public surface is `bootstrap`, its test imports that surface at module scope, and the plan gives its plan-backed reason: its missing-surface red is bootstrap absence, not a behavioural import error;
 - write its final report file at the attempt's `report_path` and run `validate-report` on it after the final rebase and checks, before reporting; fix every finding, including a missing checks array, non-string ids and an incoherent test snapshot, instead of spending a round trip on a refused report;
@@ -83,7 +83,7 @@ A **destructive** slice runs on the stronger implementer profile the approved
 plan names for it. On Herdr the default is the planner's harness, model and
 effort with mode `auto`, or mode `default` when the planner runs Pi, whose only
 supported mode is `default`. Pass it as the attempt's `requested_profile`, with
-the plan approval as `profile_authorization` ([profile proof](profile-proof.md)).
+the run's recorded `approve` evidence as `profile_authorization` ([profile proof](profile-proof.md)).
 Its repairs keep that profile.
 
 Gates, each run by you:
