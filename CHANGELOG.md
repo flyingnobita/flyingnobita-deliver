@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-13, 2026 - 11:04 AM +08 - Pin the regression workflow to Node 24 releases of the checkout and Python setup actions.
+
 - Dec-13, 2026 - 08:34 AM +08 - Record four gotchas from the DLV-58 run in the Herdr adapter and ship reference: worktree-trust records are per task, `set -euo pipefail` has no effect in Claude Code's Bash tool so fail-closed blocks need explicit `if`/`&&`, Pi 1.9.1 showed no trust dialog in a worktree without a project `.pi` directory, and `approve` for `landing_ref` must resend the brief, plan and seams.
 
 - Dec-13, 2026 - 5:37 AM +08 - Require the landed live-deploy commit message to equal the checked `merge_message` exactly, so a regular merge whose message merely starts with `Merge ` is refused like any other unchecked landing text (DLV-54 #60).
