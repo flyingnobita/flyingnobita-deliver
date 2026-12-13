@@ -191,6 +191,48 @@ bound to another source, the worker's report, or a file in the worktree; never
 widen the window. This ceiling narrows the generic Herdr skill's larger read
 example for delivery runs.
 
+### Foreground process identity
+
+When checking worker ownership, project the `process-info` response inside the
+invoking command, before any tool wrapper can capture it. Raw responses can
+contain credentials in child process arguments (observed with Herdr 0.9.5 on
+2026-12-13). Use only the projected identity in tool output and receipts.
+
+Set `pane` to the recorded pane ID, `worker_name` to the expected process
+name, and `checkout` to the canonical worktree path. This probe requires the
+expected worker to lead the foreground process group.
+
+```bash
+(
+  set -o pipefail
+  if identity=$(
+    herdr pane process-info --pane "$pane" 2>/dev/null |
+      jq -ces --arg pane "$pane" --arg name "$worker_name" --arg cwd "$checkout" '
+        select(length == 1) | .[0].result.process_info
+        | select(.pane_id == $pane)
+        | .foreground_process_group_id as $group
+        | select(($group | type) == "number" and $group > 0)
+        | select((.shell_pid | type) == "number" and .shell_pid > 0
+                 and .shell_pid != $group)
+        | [.foreground_processes[]? |
+           select(.pid == $group and .name == $name and .cwd == $cwd)]
+        | select(length == 1) | .[0]
+        | {pid, name, cwd, foreground_group_matches_worker: (.pid == $group)}
+      ' 2>/dev/null
+  ); then
+    printf '%s\n' "$identity"
+  else
+    printf '%s\n' 'Herdr foreground worker ownership unresolved' >&2
+    exit 1
+  fi
+)
+```
+
+Treat a failed probe as unresolved ownership. Pair a match with the adapter's
+live session identity checks before acting on the worker.
+
+### Observe progress
+
 On resume, read the runtime `summary` for the stage, actionable attempts with
 their report and receipt paths, and unresolved gates; use `show --full` only to
 resolve a named uncertainty, then read complete reports or transcripts. Keep
@@ -355,8 +397,9 @@ a later record is reconciliation evidence, never proof of prior intent.
    session from `agent get PANE` and pass it as `prompt`'s `worker_session`
    (the attempt's `session` is the Herdr session). Priming grants no work; the
    task prompt still goes through `prompt`. If Herdr omits the session ID for
-   any other harness, read the identity from the visible pane and foreground
-   process (`agent get`, `agent read PANE --source visible --lines 40`, `agent
+   any other harness, read the identity from the visible pane and
+   [foreground process](#foreground-process-identity)
+   (`agent get`, `agent read PANE --source visible --lines 40`, `agent
    explain --json`) and bind the displayed session, effective settings and
    foreground process in a checkpoint. Never type
    `/status` or another command into the pane to obtain it: that write is

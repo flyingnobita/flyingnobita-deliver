@@ -1,5 +1,9 @@
 # Changes
 
+- Dec-13, 2026 - 02:13 PM +08 - Require allowed and denied cases for changed approval and verification gates and verify both before review (DLV-62 #75).
+
+- Dec-13, 2026 - 02:13 PM +08 - Project safe Herdr process identity fields before capturing diagnostics and refuse unresolved worker ownership (DLV-60 #73).
+
 - Dec-13, 2026 - 11:04 AM +08 - Pin the regression workflow to Node 24 releases of the checkout and Python setup actions.
 
 - Dec-13, 2026 - 08:34 AM +08 - Record four gotchas from the DLV-58 run in the Herdr adapter and ship reference: worktree-trust records are per task, `set -euo pipefail` has no effect in Claude Code's Bash tool so fail-closed blocks need explicit `if`/`&&`, Pi 1.9.1 showed no trust dialog in a worktree without a project `.pi` directory, and `approve` for `landing_ref` must resend the brief, plan and seams.

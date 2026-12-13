@@ -100,6 +100,7 @@ Start the planner role, read-only, with the brief and the decisions. Its plan mu
 - when the product ships or fingerprints its own tree: the end-to-end command that prepares and validates the real artifact, and each gate it runs (freshness, fingerprint, leak checks), checked against every preparation step the plan requires so no required step is one a gate refuses;
 - shared-file ownership, available extension hooks and test commands that mutate
   source fixtures, with serialization or isolated-copy boundaries for those commands.
+- allowed and denied cases for changed [approval and verification gates](references/pipeline.md#approval-and-verification-gates).
 
 When records or events can arrive delayed, replayed, batched or out of order, the
 plan also names:
