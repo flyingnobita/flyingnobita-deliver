@@ -17,7 +17,7 @@ wait for or break the lock.
 
 | Field | What it gives the retro |
 |---|---|
-| `stage`, `evidence[]` | Checkpoints and stage names in order, approvals with the user's evidence, host replacements |
+| `stage`, `evidence[]` | Checkpoints and stage names in order, approvals with the user's evidence (for delivery: the brief confirmation plus the orchestrator's plan and seam check), host replacements |
 | `approved` | The brief, plan and seams the roles were held to |
 | `profiles` | Requested and effective role profiles |
 | `concurrency` | The frontier limit to compare with achieved parallelism |

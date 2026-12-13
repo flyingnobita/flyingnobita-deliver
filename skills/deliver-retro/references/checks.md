@@ -63,7 +63,7 @@ Whether each piece of work landed with the right role.
   orchestrator's check refuted, seams found missing or wrong during build,
   slices reordered. Owner: `SKILL.md` step 4, or the planner profile.
 - **R4 Test-first discipline.** Non-guard tests passing on the base, tests at
-  seams the user did not confirm, implementation-coupled or tautological
+  seams not confirmed in the approved plan, implementation-coupled or tautological
   tests flagged in review. Owner: the build brief in `pipeline.md`.
 - **R5 Review yield.** Must-fix defects found after review (by QA, the
   orchestrator, CI or the user), review iterations, a finding recurring across

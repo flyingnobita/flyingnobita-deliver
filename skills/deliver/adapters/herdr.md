@@ -13,8 +13,10 @@ evidence.
 ## Profiles and preflight
 
 Setup and standalone review use the purpose-specific authorization in
-[run-record.md](../references/run-record.md); normal delivery retains its
-brief/plan/seam approvals. Use role `smoke` for no-edit setup tasks.
+[run-record.md](../references/run-record.md); normal delivery records its
+`brief`, `plan` and `seams` approval from the user's brief confirmation at the
+grilling stop plus the orchestrator's check of the plan and seams against the
+code. Use role `smoke` for no-edit setup tasks.
 
 Load [herdr-profiles.toml](../references/herdr-profiles.toml) as `defaults` and
 read the project layer from `[hosts.herdr.roles.<role>]` tables in the project's
@@ -37,7 +39,13 @@ required roles block setup.
 The helper emits native argv, not shell command strings. OpenCode first returns
 `argv: null` pending a matching native session; follow
 [OpenCode launch](../references/opencode-launch.md) before startup. Once bound,
-pass each argv element separately after `agent start ... --`. It rejects provider/features without a
+pass each argv element separately after `agent start ... --`. Give each `agy`
+role its worktree as `agy_worktrees.<role>` in the same call, next to
+`opencode_sessions`; the two bindings are independent, and each key is checked
+against that role's effective harness. A bound `agy` role's argv ends with
+`--settings` and one JSON object
+`{"trustedWorkspaces":["<resolved worktree path>"]}`; an unbound one keeps its
+plain argv. It rejects provider/features without a
 verified mapping, unknown fields, harnesses, modes and effort values. A parsed
 model name is only requested configuration: inspect startup and effective
 harness settings and establish model availability before accepting a result.
@@ -49,7 +57,12 @@ Verified CLI flag surface on 2026-10-22: Herdr 0.9.5/protocol 22, Claude Code
 agy 1.4.8 (`--model`, `--effort`, `--mode`, `--dangerously-skip-permissions`;
 model IDs such as `gemini-3.8-flash-high` carry the thinking tier). agy `plan`,
 `auto` and `accept-edits` map to `--mode`; `dangerously-skip-permissions` maps
-to its flag. Herdr launches it with `--kind agy`. Claude `plan` and
+to its flag. agy 1.5.30 verified on 2026-12-13 also takes `--settings` with one
+JSON object, `'{"trustedWorkspaces":["<absolute worktree path>"]}'`. The flag
+is session-only: it writes nothing to `~/.gemini/antigravity-cli/settings.json`.
+It matches that exact path, so the main repo or a parent path does not cover a
+worktree, and a later `--settings` replaces an earlier one, so pass one object.
+Herdr launches it with `--kind agy`. Claude `plan` and
 `auto` map directly; Codex `full-access` maps to its explicit bypass flag,
 `auto` to workspace-write/on-request, `read-only` to read-only/on-request.
 Pi is supported for all four roles: `effort` maps to `--thinking`, `model` to
@@ -105,10 +118,10 @@ back to `~/.local/state/flyingnobita-deliver`. Keep state outside checkouts.
 | Command | Additional input and behavior |
 | --- | --- |
 | `create` | `repo`, `base`, `branch`, `host:{host,session,pane}`, `profiles`, optional `concurrency`, `purpose` and purpose-specific `approved` (omit before authorization). An existing branch must match the approved baseline; a new intended branch is recorded without creating it. Returns unique run ID and canonical repo/common Git directory. |
-| `approve` | Purpose-specific `approved` fields from run-record.md and `evidence` of the actual request/approval. Normal delivery uses `{brief,plan,seams}` after the plan stop; never invent approval to start the planner. |
+| `approve` | Purpose-specific `approved` fields from run-record.md and `evidence` of the actual request/approval. Normal delivery uses `{brief,plan,seams}` after the orchestrator checks the plan and seams against the code and confirmed brief, with evidence citing the user's brief confirmation and that check; never invent approval to start the planner. |
 | `show` | Read persisted decisions, tasks, attempts, reports and evidence. |
 | `checkpoint` | `stage`, revalidated `host:{host,session,pane}`, `evidence`, optional `acknowledgement` reason. Refuses while a settled attempt is older than the run's `settled_bound_s`; `ship`/`complete` also run the gates in [run-record.md](../references/run-record.md#stage-gates). Record a checkpoint at every stage transition: grilling, plan, build, review, ship, report, with the revalidated host and the stage evidence, so the run record shows the stage at every transition and ends on the final stage rather than `setup`. Records stage and replacement orchestrator while retaining old evidence. A host change is rejected. A session change, such as a restarted orchestrator, needs `session_change:{caller_evidence,user_confirmation}`: Herdr's caller check proving the new session and the user's confirmation. Existing attempts keep working; new attempts must use the new session. Never create a new run only because the session changed. |
-| `task` | Unique `task`, optional `role` (default implementer), `purpose` (`preparation`, `findings`, `implementation` or `acceptance`, default `implementation`), `dependencies` naming already registered tasks. Register the final review as `purpose: acceptance` with role `reviewer`, and QA when it runs as `purpose: acceptance` with role `qa`; neither substitutes for the other. Normal delivery planners can run before plan approval; other roles follow the purpose-specific authorization in run-record.md. |
+| `task` | Unique `task`, optional `role` (default implementer), `purpose` (`preparation`, `findings`, `implementation` or `acceptance`, default `implementation`), `dependencies` naming already registered tasks. Register the final review as `purpose: acceptance` with role `reviewer`, and QA when it runs as `purpose: acceptance` with role `qa`; neither substitutes for the other. Normal delivery planners can run before `approve` records `{brief,plan,seams}`; other roles follow the purpose-specific authorization in run-record.md. |
 | `operation-intent` | Unique `operation_id`, `operation` (`worktree-create`, `agent-start`, `worktree-remove`, `workspace-close`), exact `target` object. Record before the corresponding Herdr mutation. Duplicate IDs fail. |
 | `operation-result` | `operation_id`, observed `result` identifiers/evidence. An uncertain operation must be inspected before recording its result or attempting a different operation. |
 | `attempt` | `task`, `resource:{worktree,branch,workspace,pane,agent,session}`. `resource.session` is the run's `host.session`, never the worker's harness session, which `prompt` carries as `worker_session`. Validates Git identity, isolation, base, dependencies, resource collisions and the saved concurrency limit. Verify every dependency task first: a reported-but-unverified dependency is incomplete, and the refusal names each blocking task with its state, such as `no attempt`, `reported but unverified` or `abandoned`, naming any other attempt state as it is (`ready`, `dispatch-uncertain`, `handed-off`). Verify or abandon the previous role's task before `attempt` for the next role in the same worktree: its live attempt is a resource collision there. A later attempt on a moved HEAD passes `approved_base`, the explicitly approved integration commit as a full or abbreviated commit ID, resolved through `git rev-parse --verify <value>^{commit}` against the run repo; a different commit refuses, and a branch or tag name is refused by name, because the worktree's own branch always resolves to its HEAD and would approve any move. Returns attempt ID and `report_path`. |
@@ -229,7 +242,9 @@ of a harness with no trust dialog. Record both before `prompt` or
 Records are append-only and scoped to one checkout and the attempt's planned
 harness. `prompt` and `dispatch-intent` refuse an attempt until a matching record
 exists, so record the planned profile first and give a profile switch to another
-harness its own record. A later attempt in the same checkout reuses its record.
+harness its own record. A later attempt of the same task in the same checkout
+reuses its record. Records are kept per task, so a new task in that checkout,
+such as a rebase or a second review, needs its own record.
 
 Verified trust stores, checked 2026-11-12: Claude Code 2.1.322 keeps
 `projects["<absolute checkout path>"].hasTrustDialogAccepted` in
@@ -254,7 +269,20 @@ accepted parent and that the visible startup clears the trust check. Record
 `operator-accepted` for the exact checkout with evidence of the accepted
 parent path and the observed startup.
 
-agy, omp and OpenCode have no verified trust mechanism in the current
+Pi 1.9.1 showed no dialog on 2026-12-13 in a fresh worktree whose repository
+has no project `.pi` directory and no covering `~/.pi/agent/trust.json` entry;
+that startup was recorded `not-required` after the same visible-pane check.
+
+agy is trusted by flag. agy 1.5.30, verified 2026-12-13, starts in a fresh
+worktree under `--settings '{"trustedWorkspaces":["<absolute worktree
+path>"]}'` with no trust dialog, and that flag writes nothing to
+`~/.gemini/antigravity-cli/settings.json`. It is session-only and matches the
+exact path: the main repo or a parent path does not cover a worktree. A later
+`--settings` replaces an earlier one, so keep one JSON object. Take the argv
+from `deliver-runtime profiles` with the worktree bound, record `native-flag`
+for that exact checkout with the applied flag as evidence, then dispatch.
+
+omp and OpenCode have no verified trust mechanism in the current
 evidence. Stop for the user at that exact pane, record `operator-accepted` with
 the observed post-acceptance state, then dispatch. `herdr worktree create
 --trust-repository` is separate: it grants per-request Git trust after the user
@@ -269,14 +297,16 @@ priming prompt in the startup sequence below.
 ## Native operations
 
 **Fail closed:** gate delivery workspace/worker Herdr mutations on a successful `operation-intent`
-write for its exact target. In a shell block, use `set -euo pipefail` and an
-explicit `if` or `&&` dependency between recording and mutation. An absent
+write for its exact target. In a shell block, make the mutation depend on the
+recording with an explicit `if` or `&&`. Do not rely on `set -euo pipefail`:
+in Claude Code's Bash tool (zsh 5.9.2, observed 2026-12-13) it has no effect,
+even on a plain `false`, though a fresh `bash -c` or `zsh -c` honours it. An absent
 input file, rejected write or nonzero helper exit stops the mutation. After a
 permission denial, rebuild and validate the intended input before continuing;
 a later record is reconciliation evidence, never proof of prior intent.
 
 1. Initialize a draft run with the known repo/base, intended branch, host binding,
-   profiles and resolved `concurrency`. Record approved decisions only after their user stop. Inspect
+   profiles and resolved `concurrency`. Record `approve` only after its required confirmation and checks (for delivery: the user's brief confirmation at the grilling stop plus the orchestrator's check of the plan and seams against the code). Inspect
    repo/base, worktree inventory, branch refs and destination path before
    creating anything. A pre-existing branch/path/name is a collision, even if
    Herdr would reuse it. Journal exact creation intent, then run
@@ -297,7 +327,10 @@ a later record is reconciliation evidence, never proof of prior intent.
    trust for the exact checkout and planned harness as the section above
    requires: record it with `worktree-trust` before `agent start` when the
    harness has a config or flag mechanism, or from startup evidence as
-   described above. Start the worker with
+   described above. An `agy` role takes its trust from its launch argv: pass the
+   created worktree as `agy_worktrees.<role>` to `deliver-runtime profiles`,
+   record `worktree-trust` with `method: "native-flag"` before `agent start`,
+   and launch the worker with the argv that call returned. Start it with
    `herdr agent start NAME --kind KIND --pane PANE --timeout 30000 -- ARGV...`.
    Names are unique and at most 32 characters. Save actual harness session ID
    after readiness. agy reports its session only when it receives a prompt, so
