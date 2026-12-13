@@ -49,6 +49,20 @@ without having observed one. A partial or `leave` run stays a legitimate end
 state; a completed delivery needs the review sealed on the final tree and QA's
 seal when QA ran.
 
+## QA driver
+
+Paseo has no runtime record, so run the shipped QA checks yourself and keep their
+evidence in `<ticket>-verify.md`:
+
+- Run `python3 <deliver skill>/scripts/deliver-runtime.py qa-preflight` with the driver
+  and its preflight argv before any live run; a failed preflight blocks the live one.
+- Run the live driver yourself with the same declared environment and its own
+  `qa<work-id>-` scratch; `deliver-qa-process.py` runs one foreground owned child when
+  the driver needs the identity-checked fallback.
+- Record the replay id, the expected owned resources and their observed cleanup, any
+  unrelated inventory change left unattributed, and the driver hash in the verify file.
+
+
 ## Operations
 
 | Operation | Paseo |

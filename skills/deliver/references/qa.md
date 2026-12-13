@@ -25,7 +25,9 @@ The QA role runs with full access, so its brief carries these guardrails verbati
 
 ## Driver preflight, launch and cleanup receipt
 
-A live QA driver is launched only through the runtime. `deliver-runtime qa-preflight`
+On Herdr and Orca a live QA driver is launched only through the runtime; Paseo runs the
+standalone checks and records the same evidence (see [its adapter](../adapters/paseo.md)).
+`deliver-runtime qa-preflight`
 checks the driver before anything runs: Bash `bash -n` for a shell driver, `ast.parse`
 for a Python driver and every declared Python payload, presence of `required_env`, and
 a foreground preflight run with `preflight_args` in isolated scratch. The driver must
