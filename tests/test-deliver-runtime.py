@@ -1774,10 +1774,13 @@ class RuntimeTests(unittest.TestCase):
                          ok=ok)
 
     def seal_acceptance(self, payload):
-        """Seal an acceptance task with the structured green checks its gate requires."""
-        attempt = self.call('show', payload)['tasks'][payload['task']]['attempts'][-1]
-        receipt = self.qa_launch(payload, self.qa_driver(Path(payload['state_root']).parent),
-                                 ['--live'])
+        """Seal an acceptance task; only the qa role carries a QA cleanup receipt."""
+        task = self.call('show', payload)['tasks'][payload['task']]
+        attempt = task['attempts'][-1]
+        receipt = None
+        if task['role'] == 'qa':
+            receipt = self.qa_launch(payload, self.qa_driver(Path(payload['state_root']).parent),
+                                     ['--live'])
         return self.seal_task(payload, checks=[{'command': ['python3', 'tests/test-deliver-runtime.py'],
                                                'exit_code': 0, 'commit': attempt['base']}],
                               cleanup_receipt=receipt)
@@ -1893,6 +1896,224 @@ class RuntimeTests(unittest.TestCase):
                      '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'later work')
             self.assertIn('no accepted reviewer seal covers this tree',
                           self.call('checkpoint', {**ship, 'stage': 'complete'}, ok=False))
+
+    def test_live_deploy_nonclosing_refs_and_deploy_gates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo, prior = self.setup_run(root)
+            host = {'host': 'herdr', 'session': 'fixture', 'pane': 'w1:p1'}
+            run = {'state_root': str(root / 'state'), 'run_id': self.call('create', {
+                'state_root': str(root / 'state'), 'repo': str(repo), 'host': host,
+                'profiles': FIXTURE_PROFILES, 'base': 'main', 'branch': 'deliver',
+                'purpose': 'implement', 'approved': {'tickets': 'DLV-54'},
+                'completion_scope': 'live-deploy'})['run_id']}
+            baseline = self.call('show', run)['baseline']
+            self.git(repo, 'branch', 'deliver', 'main')
+            worker = root / 'worker'
+            self.git(repo, 'worktree', 'add', '-q', str(worker), 'deliver')
+            (worker / 'feature.txt').write_text('work\n')
+            self.git(worker, 'add', 'feature.txt')
+            self.git(worker, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-qm', 'feature work\n\nRefs #101')
+            head = self.git(worker, 'rev-parse', 'HEAD')
+
+            def checkpoint(stage, ok=True, **extra):
+                return self.call('checkpoint', {**run, 'stage': stage,
+                                                'evidence': stage + ' checkpoint',
+                                                'host': host, **extra}, ok=ok)
+
+            def tracker(ok=True, **extra):
+                return self.call('tracker-close', {**run, 'issues': [101],
+                                                   'evidence': 'publication merged and deployed',
+                                                   **extra}, ok=ok)
+
+            # A live scope may not complete before its deployment is authorized and verified.
+            self.assertIn('deployment', checkpoint('complete', ok=False))
+            self.assertEqual(self.call('show', run)['deploy'],
+                             {'status': 'pending-approval', 'history': []})
+            publication = {'pr_title': 'Deliver DLV-54 follow-ups',
+                           'pr_body': 'Refs #101\n\nSee the delivery plan.',
+                           'commit_messages': ['feature work\n\nRefs #101'],
+                           'merge_message': 'Deliver DLV-54 follow-ups (#101)\n\nRefs #101',
+                           'issues': [101], 'head': head}
+            preview = self.call('publication-check', {**run, **publication, 'dry_run': True})
+            self.assertTrue(preview['valid'])
+            self.assertNotIn('publication', self.call('show', run))
+            self.call('publication-check', {**run, **publication})
+            for field, value in (('pr_body', 'Fixes #101'),
+                                 ('merge_message', 'Closes #101'),
+                                 ('commit_messages', ['feature work\n\nFixes #101'])):
+                self.assertIn('closing reference', self.call(
+                    'publication-check', {**run, **publication, field: value}, ok=False))
+            self.assertIn('approved branch head', self.call('publication-check', {
+                **run, **publication, 'head': self.git(repo, 'rev-parse', 'main')}, ok=False))
+            self.assertIn('nonclosing reference', self.call('publication-check', {
+                **run, **publication, 'issues': [102]}, ok=False))
+            # The affected issues are required, and malformed numbers fail before deduplication.
+            self.assertIn('affected issue numbers', self.call('publication-check', {
+                key: value for key, value in {**run, **publication}.items() if key != 'issues'}, ok=False))
+            malformed = self.call('publication-check', {
+                **run, **publication, 'issues': [{'id': 101}]}, ok=False)
+            self.assertIn('affected issue numbers', malformed)
+            self.assertNotIn('Traceback', malformed)
+            # Outgoing messages are read from Git; caller text cannot replace them.
+            self.assertIn('outgoing Git commit messages', self.call('publication-check', {
+                **run, **publication, 'commit_messages': ['feature work']}, ok=False))
+            rechecked = self.call('publication-check', {
+                **run, **publication, 'pr_body': 'Refs #101\n\nExpanded publication notes.'})
+            self.assertNotEqual(rechecked['publication']['digest'], preview['digest'])
+            self.assertEqual(rechecked['publication']['head'], head)
+            self.assertEqual(rechecked['publication']['history'][0]['digest'], preview['digest'])
+            # Simulate the squash landing; the exact merged commit becomes the deployment target.
+            self.git(repo, 'checkout', '-q', 'main')
+            self.git(repo, 'merge', '--squash', '-q', 'deliver')
+            self.git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-qm',
+                     'Deliver DLV-54 follow-ups (#101)\n\nSee the delivery plan.')
+            merged = self.git(repo, 'rev-parse', 'HEAD')
+            self.call('approve', {**run, 'approved': {'tickets': 'DLV-54',
+                                                      'landing_ref': 'refs/heads/main'},
+                                  'evidence': 'user approved the delivery plan'})
+            self.assertEqual(self.call('show', run)['completion_scope'], 'live-deploy')
+            self.assertIn('cannot be demoted', self.call('approve', {
+                **run, 'approved': {'tickets': 'DLV-54', 'landing_ref': 'refs/heads/main',
+                                    'completion_scope': 'code-only'},
+                'evidence': 'a later routine approval'}, ok=False))
+            self.assertEqual(self.call('show', run)['completion_scope'], 'live-deploy')
+            self.assertIn('merged commit', checkpoint('ship', ok=False))
+            # An older ancestor with a different tree never becomes the deployment target.
+            self.assertIn('publication tree', checkpoint('ship', ok=False, merged_commit=baseline))
+            # The landed message must match the checked merge message.
+            self.assertIn('checked merge message', checkpoint('ship', ok=False, merged_commit=merged))
+            # A wrong message that merely starts with Git's merge prefix is refused too.
+            self.git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-q', '--amend', '-m',
+                     'Merge deliver into main\n\nAn unchecked landing summary.')
+            merged = self.git(repo, 'rev-parse', 'HEAD')
+            self.assertIn('checked merge message', checkpoint('ship', ok=False, merged_commit=merged))
+            self.git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-q', '--amend', '-m',
+                     'Deliver DLV-54 follow-ups (#101)\n\nRefs #101')
+            merged = self.git(repo, 'rev-parse', 'HEAD')
+            # The exact published head is required, not only its tree.
+            self.git(worker, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty',
+                     '-m', 'retitled publication\n\nRefs #101')
+            self.assertIn('run branch moved', checkpoint('ship', ok=False, merged_commit=merged))
+            self.git(worker, 'reset', '-q', '--hard', head)
+            shipped = checkpoint('ship', merged_commit=merged)
+            self.assertEqual(shipped['deploy']['status'], 'pending-approval')
+            self.assertEqual(shipped['deploy']['target']['commit'], merged)
+            self.assertEqual(shipped['deploy']['target']['tree'], preview['tree'])
+            self.assertEqual(shipped['deploy']['handoff'], 'Waiting on you - say deploy')
+            self.assertIn('Waiting on you - say deploy', checkpoint('complete', ok=False))
+            self.assertIn('Waiting on you - say deploy', tracker(ok=False))
+            approved = self.call('deploy-approve', {**run, 'commit': merged,
+                                                     'evidence': 'user said deploy'})
+            self.assertEqual(approved['deploy']['status'], 'approved')
+            self.assertNotIn('handoff', approved['deploy'])
+            self.assertIn('approved but not verified', checkpoint('complete', ok=False))
+            self.assertIn('approved but not verified', tracker(ok=False))
+            checks = [{'command': ['deploy-check'], 'exit_code': 0, 'commit': merged}]
+            self.assertIn('deployment target', self.call('deploy-verify', {
+                **run, 'commit': head, 'checks': checks,
+                'evidence': 'verification for the wrong revision'}, ok=False))
+            self.assertIn('successful checks', self.call('deploy-verify', {
+                **run, 'commit': merged,
+                'checks': [{'command': ['deploy-check'], 'exit_code': 1, 'commit': merged}],
+                'evidence': 'red deployment check'}, ok=False))
+            self.assertEqual(self.call('show', run)['deploy']['status'], 'approved')
+            verified = self.call('deploy-verify', {**run, 'commit': merged, 'checks': checks,
+                                                   'evidence': 'deployed and checked'})
+            self.assertEqual(verified['deploy']['status'], 'verified')
+            self.assertEqual(verified['deploy']['verification']['commit'], merged)
+            # Retries keep the verified state tied to the same target.
+            self.call('deploy-approve', {**run, 'commit': merged, 'evidence': 'retry'})
+            self.call('deploy-verify', {**run, 'commit': merged, 'checks': checks, 'evidence': 'retry'})
+            self.assertEqual(self.call('show', run)['deploy']['status'], 'verified')
+            self.call('checkpoint', {**run, 'stage': 'complete',
+                                     'evidence': 'deployment verified', 'host': host})
+            self.assertEqual(tracker()['tracker_close']['status'], 'authorized')
+            self.assertEqual(tracker(read_back='DLV-54 (#101) read back as closed')
+                             ['tracker_close']['status'], 'closed')
+            # New work after the recorded target makes the deployment evidence stale.
+            (worker / 'later.txt').write_text('later\n')
+            self.git(worker, 'add', 'later.txt')
+            self.git(worker, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-qm', 'later work\n\nRefs #101')
+            self.assertIn('stale', checkpoint('complete', ok=False))
+            self.assertIn('stale', tracker(ok=False))
+            # Code-only and historical runs keep shipping without deployment evidence.
+            for extra, present in (({'completion_scope': 'code-only'}, True), ({}, False)):
+                created = self.call('create', {
+                    'state_root': str(root / 'state'), 'repo': str(repo), 'host': host,
+                    'profiles': FIXTURE_PROFILES, 'base': 'main', 'branch': 'main',
+                    'purpose': 'implement', 'approved': {'tickets': 'DLV-54'}, **extra})
+                self.assertEqual('completion_scope' in created, present)
+                plain = {'state_root': str(root / 'state'), 'run_id': created['run_id']}
+                self.call('checkpoint', {**plain, 'stage': 'complete',
+                                         'evidence': 'code-only delivery closes', 'host': host})
+                self.assertNotIn('deploy', self.call('show', plain))
+            # After cleanup, completion keeps the reviewed publication tree even
+            # though the destination advanced, and needs the explicit landing ref.
+            cleanup = {'state_root': str(root / 'state'), 'run_id': self.call('create', {
+                'state_root': str(root / 'state'), 'repo': str(repo), 'host': host,
+                'profiles': FIXTURE_PROFILES, 'base': 'main', 'branch': 'cleanup',
+                'purpose': 'delivery', 'completion_scope': 'live-deploy',
+                'approved': {'brief': 'fixture', 'plan': 'fixture', 'seams': ['CLI']}})['run_id']}
+            self.git(repo, 'branch', 'cleanup', 'main')
+            branch, review = root / 'cleanup-branch', root / 'cleanup-review'
+            self.git(repo, 'worktree', 'add', '-q', str(branch), 'cleanup')
+            (branch / 'cleanup.txt').write_text('cleanup\n')
+            self.git(branch, 'add', 'cleanup.txt')
+            self.git(branch, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-qm', 'cleanup work\n\nRefs #101')
+            published = self.git(branch, 'rev-parse', 'HEAD')
+            self.call('task', {**cleanup, 'task': 'cleanup-review', 'purpose': 'acceptance',
+                               'role': 'reviewer'})
+            self.git(repo, 'worktree', 'add', '-q', '-b', 'cleanup-review', str(review), published)
+            attempt = self.call('attempt', {
+                **cleanup, 'task': 'cleanup-review', 'approved_base': published,
+                'resource': {'worktree': str(review), 'branch': 'cleanup-review',
+                             'workspace': 'w6', 'pane': 'w6:p1',
+                             'agent': 'cleanup-review', 'session': 'fixture'}})
+            payload = {**cleanup, 'task': 'cleanup-review',
+                       'attempt': attempt['tasks']['cleanup-review']['attempts'][-1]['id']}
+            self.trust_attempt(payload)
+            self.call('dispatch-intent', {**payload, 'prompt': 'review the cleanup tree'})
+            self.seal_acceptance(payload)
+            self.call('publication-check', {
+                **cleanup, 'head': published, 'pr_title': 'Cleanup delivery',
+                'pr_body': 'Refs #101', 'commit_messages': ['cleanup work\n\nRefs #101'],
+                'merge_message': 'Cleanup delivery (#101)\n\nRefs #101', 'issues': [101]})
+            self.git(repo, 'checkout', '-q', 'main')
+            self.git(repo, 'merge', '--squash', '-q', 'cleanup')
+            self.git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-qm',
+                     'Cleanup delivery (#101)\n\nRefs #101')
+            landed = self.git(repo, 'rev-parse', 'HEAD')
+            self.git(repo, 'worktree', 'remove', '--force', str(branch))
+            self.git(repo, 'branch', '-D', 'cleanup')
+            self.assertIn('landing ref', self.call('checkpoint', {
+                **cleanup, 'stage': 'ship', 'evidence': 'cleanup merged', 'host': host,
+                'merged_commit': landed}, ok=False))
+            self.call('approve', {**cleanup, 'approved': {
+                'brief': 'fixture', 'plan': 'fixture', 'seams': ['CLI'],
+                'landing_ref': 'refs/heads/main'}, 'evidence': 'user approved the cleanup landing'})
+            self.assertEqual(self.call('checkpoint', {
+                **cleanup, 'stage': 'ship', 'evidence': 'cleanup merged', 'host': host,
+                'merged_commit': landed})['deploy']['target']['commit'], landed)
+            self.call('deploy-approve', {**cleanup, 'commit': landed, 'evidence': 'deploy cleanup'})
+            self.call('deploy-verify', {**cleanup, 'commit': landed, 'evidence': 'cleanup deployed',
+                                        'checks': [{'command': ['deploy-check'], 'exit_code': 0,
+                                                    'commit': landed}]})
+            (repo / 'advance.txt').write_text('advance\n')
+            self.git(repo, 'add', 'advance.txt')
+            self.git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                     '-c', 'commit.gpgsign=false', 'commit', '-qm', 'unrelated advance')
+            self.assertEqual(self.call('checkpoint', {
+                **cleanup, 'stage': 'complete', 'evidence': 'cleanup complete',
+                'host': host})['stage'], 'complete')
 
     def test_supersession_needs_a_later_verified_replacement_covering_the_old_task(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2295,6 +2516,175 @@ class RuntimeTests(unittest.TestCase):
             result = self.call('approve', {**run, 'approved': original['approved'],
                                           'evidence': 'user approved brief, plan and seams'})
             self.assertEqual(result['approved']['seams'], ['CLI'])
+
+    def test_questions_reject_nonblocking_and_settled_qa_on_herdr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            approved = {'brief': 'fixture', 'plan': 'fixture', 'seams': ['CLI'],
+                        'qa': 'fixture host'}
+            repo, run = self.setup_run(root, approved=approved)
+            payload = self.stage_task(root, repo, run, 'build', pane='w2:p1')
+            self.bind_fixture_profile(payload)
+            base = self.call('show', payload)['tasks']['build']['attempts'][0]['base']
+
+            def report(questions, notes=None):
+                body = {'run_id': run['run_id'], 'task': 'build', 'attempt': payload['attempt'],
+                        'commit': base, 'checks': ['read plan'], 'questions': questions,
+                        'test_scope': 'none', 'test_evidence': [],
+                        'test_reason': 'No source or test changes',
+                        'observed_profile': FIXTURE_PROFILE}
+                if notes is not None:
+                    body['notes'] = notes
+                return body
+
+            settled = report([{'question': 'Should QA run?', 'decision': 'qa'}])
+            nonblocking = report([{'question': 'Should QA run?', 'blocking': False}])
+            for candidate in (settled, nonblocking):
+                expected = 'settled decision' if candidate is settled else 'nonblocking'
+                self.assertIn(expected, self.call('validate-report',
+                                                  {**payload, 'report': candidate}, ok=False))
+            # Only the canonical markers are refused; alias markers and a non-string
+            # decision stay pending questions instead of crashing the shared check.
+            aliased = report([{'question': 'QA target?', 'nonblocking': True},
+                              {'question': 'QA target?', 'kind': 'note'},
+                              {'question': 'QA target?', 'decision': {'key': 'qa'}}])
+            self.assertTrue(self.call('validate-report', {**payload, 'report': aliased})['valid'])
+            self.assertIn('notes must be a list', self.call(
+                'validate-report', {**payload, 'report': report([], 'a note')}, ok=False))
+            # The same rules refuse registration, and only a valid retry clears the refusal.
+            self.assertIn('settled decision', self.call('report', {
+                **payload, 'report': settled, 'asynchronous_contract': 'fixture: worker settled'},
+                ok=False))
+            attempt = self.call('show', payload)['tasks']['build']['attempts'][0]
+            self.assertEqual(attempt['status'], 'dispatch-uncertain')
+            self.assertIn('settled decision', attempt['report_refusal']['message'])
+            self.assertEqual(self.call('show', payload)['tasks']['build']['refusals'], 1)
+            valid = report([], ['QA selected for the fixture host', {'text': 'No tracker write'}])
+            registered = self.call('report', {**payload, 'report': valid,
+                                              'asynchronous_contract': 'fixture: worker settled'})
+            attempt = registered['tasks']['build']['attempts'][0]
+            self.assertNotIn('report_refusal', attempt)
+            self.assertEqual(attempt['report_seal']['snapshot']['notes'], valid['notes'])
+            self.call('verify', {**payload, 'commit': base, 'host': 'fixture',
+                                 'evidence': 'independent fixture check'})
+            self.assertIn('attempt not dispatched', self.call('report', {
+                **payload, 'report': {**valid, 'questions': ['again']},
+                'asynchronous_contract': 'fixture: worker settled'}, ok=False))
+            self.assertIn('matching report required', self.call('verify', {
+                **payload, 'commit': base, 'host': 'fixture',
+                'evidence': 'retry after verification'}, ok=False))
+            # A genuine blocker and an unsettled decision key register and block verification.
+            blocking = self.stage_task(root, repo, run, 'blocking', pane='w3:p1')
+            self.bind_fixture_profile(blocking)
+            blocking_base = self.call('show', blocking)['tasks']['blocking']['attempts'][0]['base']
+            self.call('report', {**blocking, 'asynchronous_contract': 'fixture: worker settled',
+                                 'report': {
+                                     'run_id': run['run_id'], 'task': 'blocking',
+                                     'attempt': blocking['attempt'], 'commit': blocking_base,
+                                     'checks': ['read plan'],
+                                     'questions': ['Which name?',
+                                                   {'question': 'Where does it live?',
+                                                    'decision': 'migration_placement'},
+                                                   {'summary': 'legacy question shape'}],
+                                     'test_scope': 'none', 'test_evidence': [],
+                                     'test_reason': 'No source or test changes',
+                                     'observed_profile': FIXTURE_PROFILE}})
+            self.assertEqual(len(self.call('show', blocking)['tasks']['blocking']
+                                  ['attempts'][0]['report_seal']['snapshot']['questions']), 3)
+            self.assertIn('unresolved worker questions', self.call('verify', {
+                **blocking, 'commit': blocking_base, 'host': 'fixture',
+                'evidence': 'independent fixture check'}, ok=False))
+            # An explicit QA skip is a settled decision too, and an unannotated report still registers.
+            skipped = self.call('create', {'state_root': str(root / 'state'), 'repo': str(repo),
+                                           'host': {'host': 'herdr', 'session': 'fixture',
+                                                    'pane': 'w1:p1'},
+                                           'approved': {**approved, 'qa': False},
+                                           'profiles': FIXTURE_PROFILES, 'base': 'main',
+                                           'branch': 'main'})
+            skipped_run = {'state_root': str(root / 'state'), 'run_id': skipped['run_id']}
+            self.assertFalse(self.call('show', skipped_run)['approved']['qa'])
+            skipped_task = self.stage_task(root, repo, skipped_run, 'skip-build', pane='w4:p1')
+            self.bind_fixture_profile(skipped_task)
+            skipped_base = self.call('show', skipped_task)['tasks']['skip-build']['attempts'][0]['base']
+            self.assertIn('settled decision', self.call('validate-report', {
+                **skipped_task, 'report': {
+                    'run_id': skipped_run['run_id'], 'task': 'skip-build',
+                    'attempt': skipped_task['attempt'], 'commit': skipped_base,
+                    'checks': ['read plan'],
+                    'questions': [{'question': 'Should QA run?', 'decision': 'qa'}],
+                    'test_scope': 'none', 'test_evidence': [],
+                    'test_reason': 'No source or test changes',
+                    'observed_profile': FIXTURE_PROFILE}}, ok=False))
+            legacy = {'run_id': skipped_run['run_id'], 'task': 'skip-build',
+                      'attempt': skipped_task['attempt'], 'commit': skipped_base,
+                      'checks': ['read plan'], 'questions': [], 'test_scope': 'none',
+                      'test_evidence': [], 'test_reason': 'No source or test changes',
+                      'observed_profile': FIXTURE_PROFILE}
+            record = self.call('report', {**skipped_task, 'report': legacy,
+                                          'asynchronous_contract': 'fixture: worker settled'})
+            self.assertNotIn('notes', record['tasks']['skip-build']['attempts'][0]['report_seal']['snapshot'])
+            self.call('verify', {**skipped_task, 'commit': skipped_base, 'host': 'fixture',
+                                 'evidence': 'independent fixture check'})
+
+    def test_questions_reject_nonblocking_and_settled_decisions_on_orca(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo, prior = self.setup_run(root)
+            record = self.call('create', {
+                'state_root': str(root / 'state'), 'repo': str(repo),
+                'host': {'host': 'orca', 'session': 'runtime', 'pane': 'caller'},
+                'orca_contract': 1, 'profiles': {},
+                'approved': {'brief': 'fixture', 'plan': 'fixture', 'seams': ['CLI'],
+                             'decisions': {'migration_placement': 'runtime state'}},
+                'base': 'main', 'branch': 'main'})
+            run = {**prior, 'run_id': record['run_id']}
+            base = self.git(repo, 'rev-parse', 'HEAD')
+            worker, other = root / 'worker', root / 'other'
+            self.git(repo, 'worktree', 'add', '-q', '-b', 'build', str(worker), 'main')
+
+            def job(name, worktree, branch):
+                identity = {**run, 'job': name, 'request_id': 'req-' + name,
+                            'native_run': 'native', 'native_task': 'task-' + name}
+                self.call('orca-intent', {**identity, 'role': 'implementer',
+                                          'worktree': str(worktree), 'branch': branch,
+                                          'base': base})
+                self.call('orca-receipt', {**identity, 'dispatch': 'dispatch-' + name,
+                                           'evidence': 'native receipt'})
+                return identity
+
+            def completion(identity, questions, **extra):
+                return {**identity, 'dispatch': 'dispatch-' + identity['job'],
+                        'outcome': 'succeeded', 'commit': base, 'checks': ['fixture'],
+                        'questions': questions, 'evidence': 'native settlement', **extra}
+
+            first = job('build1', worker, 'build')
+            self.assertIn('nonblocking', self.call('orca-report', completion(
+                first, [{'question': 'Should this be queued?', 'blocking': False}]), ok=False))
+            self.assertIn('settled decision', self.call('orca-report', completion(
+                first, [{'question': 'Where does it live?',
+                         'decision': 'migration_placement'}]), ok=False))
+            self.call('orca-report', completion(first, [], notes=['migration stays in the runtime']))
+            saved = self.call('show', run)['orca_jobs']['build1']['report']
+            self.assertEqual(saved['notes'], ['migration stays in the runtime'])
+            self.assertEqual(saved['questions'], [])
+            verification = {**run, 'job': 'build1', 'dispatch': 'dispatch-build1',
+                            'commit': base, 'host': 'runtime',
+                            'evidence': 'independent fixture check'}
+            self.call('orca-verify', verification)
+            self.assertTrue(self.call('show', run)['orca_jobs']['build1']['verified'])
+            self.call('orca-verify', verification)
+            self.assertTrue(self.call('show', run)['orca_jobs']['build1']['verified'])
+            self.assertIn('report is immutable', self.call('orca-report', completion(
+                first, ['again']), ok=False))
+            # A genuine blocker registers and keeps the job from verifying; legacy reports gain no notes key.
+            self.git(repo, 'worktree', 'add', '-q', '-b', 'build2', str(other), 'main')
+            second = job('build2', other, 'build2')
+            self.call('orca-report', completion(second, ['Which name?']))
+            self.assertNotIn('notes', self.call('show', run)['orca_jobs']['build2']['report'])
+            self.assertIn('successful report without pending questions required', self.call(
+                'orca-verify', {**run, 'job': 'build2', 'dispatch': 'dispatch-build2',
+                                'commit': base, 'host': 'runtime',
+                                'evidence': 'independent fixture check'}, ok=False))
 
     def test_answered_question_allows_followup_and_keeps_original_report(self):
         with tempfile.TemporaryDirectory() as directory:
