@@ -150,6 +150,9 @@ All commands take JSON on stdin and include delivery `run_id` and optional
    recorded one), revalidated runtime ID as `host`
    and command/result `evidence` plus the contract's structured `verification`. A failed report, pending question, dirty tree
    or changed HEAD cannot pass. Gate status is distinct from native success.
+   For a QA acceptance packet, also pass `cleanup_receipt:{path, sha256}` from
+   `qa-launch` for this job and commit ([qa.md](../references/qa.md#driver-preflight-launch-and-cleanup-receipt));
+   a stale replay, another job's receipt or an uncleaned owned resource is refused.
    The seal carries the packet's typed `purpose` and the tree of that commit; a
    final review is `purpose:"acceptance"` on the `reviewer` profile, QA is
    `purpose:"acceptance"` on the `qa` profile, and shipping needs the reviewer's

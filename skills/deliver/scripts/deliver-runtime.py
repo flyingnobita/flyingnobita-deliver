@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Delivery's deterministic JSON boundary. Host evidence is supplied by the caller."""
+import ast
 import fcntl
 import hashlib
 import json
@@ -73,6 +74,7 @@ TASK_PURPOSES = ('preparation', 'findings', 'implementation', 'acceptance')
 CLEANUP_OPERATIONS = ('worktree-remove', 'workspace-close', 'worker-release')
 SETTLED_BOUND_S = 300
 GATE_CONTRACT = 2
+QA_CONTRACT = 1
 # An attempt in one of these states is processed; nothing about it is pending.
 SETTLED_STATUSES = ('verified', 'recovered', 'continued', 'handed-off', 'abandoned', 'superseded')
 COMPLETION_SCOPES = ('code-only', 'live-deploy')
@@ -390,6 +392,33 @@ def atomic(path, value):
             os.unlink(temporary)
 
 
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(65536), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+class writer_lock:
+    """The run's mutation lock, held only for a brief read/modify/write around live work."""
+
+    def __init__(self, directory):
+        self.directory = directory
+
+    def __enter__(self):
+        self.handle = (self.directory / 'writer.lock').open('a')
+        try:
+            fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.handle.close()
+            raise ValueError('another orchestrator is mutating this run') from None
+        return self
+
+    def __exit__(self, *_error):
+        self.handle.close()
+
+
 def create(data):
     repo = Path(git(data['repo'], 'rev-parse', '--show-toplevel')).resolve()
     common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')).resolve()
@@ -422,7 +451,8 @@ def create(data):
               'host': data['host'], 'approved': data.get('approved', {}), 'profiles': data['profiles'],
               'tasks': {}, 'evidence': [], 'concurrency': limit, 'purpose': purpose,
               'settled_bound_s': bound, 'gate_contract': GATE_CONTRACT,
-              'test_contract': 1, 'profile_contract': 1, 'receipt_contract': 1}
+              'test_contract': 1, 'profile_contract': 1, 'receipt_contract': 1,
+              'qa_contract': QA_CONTRACT}
     if scope is not None:
         record['completion_scope'] = scope
         if scope == 'live-deploy':
@@ -480,6 +510,9 @@ def orca_evidence(command, data, record, directory):
                     'task report must be inside private run directory, outside worktree')
             job['packet'], job['compiled_task'] = packet, compiled
         job['verified'] = False
+        job['created_at'] = observed_at()
+        if job['role'] == 'qa' and record.get('qa_contract') == QA_CONTRACT:
+            job['qa_nonce'] = uuid.uuid4().hex
         jobs[key] = job
         record['orca_run'] = data['native_run']
         return
@@ -570,6 +603,14 @@ def orca_evidence(command, data, record, directory):
         require(not git(job['worktree'], 'status', '--porcelain', '--untracked-files=all'),
                 'uncommitted work; verify committed result')
         proof = orca_verification(data, record, job, directory) if record.get('orca_contract', 1) >= 2 else None
+        cleanup = None
+        if record.get('qa_contract') == QA_CONTRACT and job['role'] == 'qa' \
+                and (job.get('packet') or {}).get('purpose') == 'acceptance' \
+                and record.get('orca_contract', 1) >= 2:
+            cleanup = validate_qa_cleanup(record, job,
+                                          {'job': key, 'dispatch': job['dispatch'],
+                                           'commit': data['commit']},
+                                          data.get('cleanup_receipt'), directory)
         job['verified'] = True
         job['seal'] = {'purpose': (job.get('packet') or {}).get('purpose', 'implementation'),
                        'role': job['role'], 'commit': data['commit'],
@@ -579,7 +620,8 @@ def orca_evidence(command, data, record, directory):
                                   for check in ((proof or {}).get('checks') or [])],
                        'at': observed_at()}
         record['evidence'].append({'job': key, 'dispatch': job['dispatch'], 'commit': data['commit'],
-                                   'verification': proof or data['evidence']})
+                                   'verification': proof or data['evidence'],
+                                   **({'qa_cleanup': cleanup} if cleanup else {})})
     else:
         raise ValueError('unsupported Orca evidence operation')
 
@@ -816,6 +858,485 @@ def record_receipt(record, task, attempt, data, directory):
         {'group': group['id'], 'phase': phase, 'path': str(path),
          'sha256': hashlib.sha256(content).hexdigest(), 'returncode': rc,
          'classification': classification})
+
+
+def qa_driver(value):
+    require(isinstance(value, str) and value, 'QA driver path required')
+    path = Path(value)
+    require(path.is_absolute() and path.is_file() and not path.is_symlink()
+            and path.stat().st_uid == os.getuid(), 'QA driver must be an owned regular file')
+    return path.resolve()
+
+
+def qa_arguments(value, name):
+    require(isinstance(value, list) and value and all(isinstance(arg, str) and arg for arg in value),
+            name + ' must be a nonempty argv list')
+    return value
+
+
+def qa_strings(value, name):
+    require(isinstance(value, list) and all(isinstance(item, str) and item for item in value),
+            name + ' must be a list of nonempty strings')
+    return value
+
+
+def qa_environment(value):
+    require(value is None or isinstance(value, dict), 'QA env must be an object')
+    env = value or {}
+    require(all(isinstance(key, str) and key and isinstance(item, str) for key, item in env.items()),
+            'QA env must map names to string values')
+    return env
+
+
+def qa_timeout(value):
+    require(type(value) in (int, float) and 0 < value <= 3600, 'QA timeout must be 0-3600 seconds')
+    return value
+
+
+def qa_prefix(value):
+    require(isinstance(value, str) and re.fullmatch(r'qa[0-9A-Za-z_-]{1,40}', value),
+            'QA owner prefix must start with qa and name this work')
+    return value
+
+
+def qa_syntax(driver):
+    head = driver.open('rb').readline(200).decode(errors='replace')
+    if driver.suffix in ('.sh', '.bash') or 'bash' in head or head.rstrip().endswith('/sh'):
+        result = subprocess.run(['bash', '-n', str(driver)], capture_output=True, text=True,
+                                timeout=30)
+        # Diagnostics stay typed: driver text may carry caller data and is never echoed.
+        require(result.returncode == 0, 'QA driver shell syntax error')
+    elif driver.suffix == '.py' or 'python' in head:
+        try:
+            ast.parse(driver.read_text(), filename=str(driver))
+        except SyntaxError as error:
+            raise ValueError(f'QA driver Python syntax error at line {error.lineno}') from None
+
+
+def qa_sources(driver, value):
+    """The exact driver-adjacent Python sources, resolved once with their bytes at rest."""
+    require(value is None or isinstance(value, list), 'embedded_python must be a path list')
+    sources = []
+    for entry in value or []:
+        require(isinstance(entry, str) and entry, 'embedded Python paths must be nonempty strings')
+        path = Path(entry)
+        path = path if path.is_absolute() else driver.parent / path
+        require(path.is_file() and not path.is_symlink(),
+                'embedded Python file required: ' + str(path))
+        sources.append({'path': str(path.resolve()), 'sha256': file_sha256(path)})
+    return sources
+
+
+def qa_parse_sources(sources):
+    for source in sources:
+        try:
+            ast.parse(Path(source['path']).read_text(), filename=source['path'])
+        except SyntaxError as error:
+            raise ValueError(f'embedded Python syntax error in {source["path"]} '
+                             f'at line {error.lineno}') from None
+
+
+def qa_sources_verified(driver, evidence, stage):
+    """Prove the bytes checked and the bytes launched are the same file content."""
+    try:
+        current = [{'path': evidence['driver'], 'sha256': file_sha256(driver)}]
+        current += [{'path': item['path'], 'sha256': file_sha256(item['path'])}
+                    for item in evidence['source_files']]
+    except OSError:
+        raise ValueError('QA driver or declared Python changed ' + stage) from None
+    expected = [{'path': evidence['driver'], 'sha256': evidence['driver_sha256']}]
+    expected += evidence['source_files']
+    require(current == expected, 'QA driver or declared Python changed ' + stage)
+
+
+def qa_inline_sources(value):
+    require(value is None or isinstance(value, list), 'embedded_python_sources must be a source list')
+    sources = []
+    for index, source in enumerate(value or []):
+        require(isinstance(source, str) and source, 'embedded Python sources must be nonempty strings')
+        try:
+            ast.parse(source, filename=f'embedded-{index}.py')
+        except SyntaxError as error:
+            raise ValueError(f'embedded Python syntax error in source {index} '
+                             f'at line {error.lineno}') from None
+        sources.append({'path': f'embedded-{index}.py',
+                        'sha256': hashlib.sha256(source.encode()).hexdigest()})
+    return sources
+
+
+def qa_child_env(env, context, scratch, report):
+    """Select the environment: no value reaches a receipt, and no undisclosed key reaches the driver."""
+    base = {key: os.environ[key] for key in ('PATH', 'HOME', 'TMPDIR', 'LANG') if key in os.environ}
+    base.setdefault('PATH', '/usr/local/bin:/usr/bin:/bin')
+    return {**base, **env, 'PYTHONDONTWRITEBYTECODE': '1',
+            'DELIVER_QA_REPLAY_ID': context['replay_id'], 'DELIVER_QA_NONCE': context['nonce'],
+            'DELIVER_QA_OWNER_PREFIX': context['owner_prefix'], 'DELIVER_QA_SCRATCH': scratch,
+            'DELIVER_QA_REPORT': report}
+
+
+def qa_env_digest(nonce, env, keys):
+    """A per-invocation digest per key: it proves the value reached the driver, and is never stored."""
+    return {key: hashlib.sha256((nonce + '\0' + key + '\0' + env[key]).encode()).hexdigest()
+            for key in keys}
+
+
+def qa_preflight(data, context=None):
+    """Check the driver's syntax, sources, required env and argv/env/scratch round trip."""
+    driver = qa_driver(data.get('driver'))
+    args = qa_arguments(data.get('preflight_args'), 'preflight_args')
+    required = qa_strings(data.get('required_env', []), 'required_env')
+    env = qa_environment(data.get('env'))
+    timeout = qa_timeout(data.get('timeout_s', 60))
+    context = context or {'replay_id': 'preflight-' + uuid.uuid4().hex[:12],
+                          'nonce': uuid.uuid4().hex, 'owner_prefix': 'qa'}
+    driver_digest = file_sha256(driver)
+    sources = qa_sources(driver, data.get('embedded_python'))
+    qa_syntax(driver)
+    qa_parse_sources(sources)
+    missing = [key for key in required if key not in env]
+    require(not missing, 'required environment missing: ' + ', '.join(missing))
+    evidence = {'driver': str(driver), 'driver_sha256': driver_digest, 'source_files': sources}
+    scratch = Path(tempfile.mkdtemp(prefix=context['owner_prefix'] + '-preflight-'))
+    report = scratch / 'report.json'
+    child_env = qa_child_env(env, context, str(scratch), str(report))
+    try:
+        try:
+            result = subprocess.run([str(driver), *args], cwd=str(scratch), env=child_env,
+                                    capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise ValueError('QA preflight timed out') from None
+        except OSError:
+            raise ValueError('QA driver is not executable') from None
+        require(result.returncode == 0,
+                'QA preflight failed with exit ' + str(result.returncode))
+        require(report.is_file(), 'QA preflight did not write its report')
+        try:
+            body = json.loads(report.read_text())
+        except (OSError, ValueError):
+            raise ValueError('QA preflight report is not JSON') from None
+        report.unlink()
+        require(isinstance(body, dict), 'QA preflight report must be an object')
+        require(body.get('argv') == args, 'QA preflight argv round trip failed')
+        submitted = body.get('env_digest')
+        require(isinstance(submitted, dict),
+                'QA preflight report needs its per-key environment digests')
+        expected = qa_env_digest(context['nonce'], child_env, required)
+        missed = [key for key in required if submitted.get(key) != expected[key]]
+        require(not missed, 'QA preflight env round trip failed: ' + ', '.join(missed))
+        inline = qa_inline_sources(body.get('embedded_python_sources'))
+        leftover = sorted(entry.name for entry in scratch.iterdir())
+        require(not leftover, 'QA preflight left scratch behind: ' + ', '.join(leftover))
+        qa_sources_verified(driver, evidence, 'during preflight')
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return {**evidence, 'embedded_python': sources + inline, 'argv': args,
+            'required_env': sorted(required), 'env_verified': True, 'scratch_empty': True}
+
+
+def qa_target(record, data):
+    """Resolve the Herdr attempt or Orca job a QA launch is bound to."""
+    if data.get('job'):
+        require(record['host']['host'] == 'orca', 'an Orca job needs an Orca run')
+        job = record.get('orca_jobs', {}).get(identifier(data['job']))
+        require(job is not None, 'unknown Orca job')
+        require(job['role'] == 'qa', 'QA launch requires the qa role')
+        require(job.get('dispatch'), 'record the native dispatch before a QA launch')
+        require(isinstance(job.get('qa_nonce'), str), 'recorded dispatch has no QA nonce')
+        return job, {'job': data['job'], 'dispatch': job['dispatch']}, orca_head(record, job)
+    task_id = identifier(data.get('task', ''))
+    task = record['tasks'].get(task_id)
+    require(task is not None, 'unknown task')
+    require(task['role'] == 'qa', 'QA launch requires the qa role')
+    attempt = next((entry for entry in task['attempts'] if entry['id'] == data.get('attempt')), None)
+    require(attempt is not None, 'stale attempt')
+    require(attempt['status'] not in SETTLED_STATUSES, 'that attempt is already processed')
+    require(isinstance(attempt.get('qa_nonce'), str), 'recorded attempt has no QA nonce')
+    return attempt, {'task': task_id, 'attempt': attempt['id']}, \
+        check_resource(record, attempt['resource'])
+
+
+def qa_commit(record, identity):
+    if 'job' in identity:
+        return orca_head(record, record['orca_jobs'][identity['job']])
+    task = record['tasks'][identity['task']]
+    attempt = next(entry for entry in task['attempts'] if entry['id'] == identity['attempt'])
+    return check_resource(record, attempt['resource'])
+
+
+def qa_leftovers(scratch):
+    return sorted(str(path.relative_to(scratch)) for path in Path(scratch).rglob('*'))
+
+
+def qa_wrapper_run(driver, live_args, nonce, timeout, env):
+    wrapper = Path(__file__).resolve().with_name('deliver-qa-process.py')
+    require(wrapper.is_file(), 'deliver-qa-process.py is missing beside the runtime')
+    try:
+        result = subprocess.run([sys.executable, str(wrapper), 'run', '--marker', nonce,
+                                 '--timeout-s', str(timeout), '--', str(driver), *live_args],
+                                env=env, capture_output=True, text=True, timeout=timeout * 2 + 60)
+    except subprocess.TimeoutExpired:
+        raise ValueError('the owned-child wrapper timed out') from None
+    # Exit status only: the child inherits the wrapper's stderr, so its text may be caller data.
+    require(result.returncode == 0,
+            'the owned-child wrapper failed with exit ' + str(result.returncode))
+    try:
+        launch = json.loads(result.stdout)
+    except ValueError:
+        raise ValueError('the owned-child wrapper output is not JSON') from None
+    require(launch.get('action') in ('released', 'signaled'), 'the owned child did not exit')
+    return {'launched': True, 'argv': launch.get('argv'), 'returncode': launch.get('returncode'),
+            'signal_sent': launch.get('signal_sent') is True, 'signal': launch.get('signal'),
+            'identity_verified': launch.get('identity_verified') is True,
+            'reaped': launch.get('reaped') is True, 'action': launch.get('action'),
+            'elapsed_s': launch.get('elapsed_s')}
+
+
+def qa_live_report(path):
+    path = Path(path)
+    require(path.is_file() and not path.is_symlink(), 'the QA driver wrote no live report')
+    try:
+        body = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise ValueError('the QA live report is not JSON') from None
+    require(isinstance(body, dict), 'the QA live report must be an object')
+    return body
+
+
+def qa_unrelated(value):
+    require(value is None or isinstance(value, list), 'unrelated_changes must be a list')
+    changes = []
+    for entry in value or []:
+        require(isinstance(entry, dict) and isinstance(entry.get('path'), str) and entry['path'],
+                'an unrelated change needs its observed path')
+        require('attributed' not in entry or type(entry['attributed']) is bool,
+                'an unrelated change attributed state must be a boolean')
+        changes.append({key: entry[key] for key in ('path', 'attributed') if key in entry})
+    return changes
+
+
+def qa_owned_resources(expected, live, launch, report):
+    """What the runtime observed cleaned, plus what the driver declared and a local check can confirm."""
+    leftover = qa_leftovers(live)
+    owned = {
+        'child': {'cleaned': launch.get('reaped') is True,
+                  'evidence': 'runtime: the owned foreground child was reaped'},
+        'scratch': {'cleaned': not leftover,
+                    'evidence': 'runtime: the driver emptied its scratch directory',
+                    'path': str(live), 'leftovers': leftover},
+    }
+    if launch.get('signal_sent'):
+        owned['child']['identity_verified'] = launch.get('identity_verified') is True
+    for entry in report.get('owned') or []:
+        require(isinstance(entry, dict) and isinstance(entry.get('name'), str) and entry['name'],
+                'a QA owned resource needs its name')
+        require(entry['name'] not in ('child', 'scratch'),
+                'a QA driver cannot claim a runtime-owned resource: ' + entry['name'])
+        require(type(entry.get('cleaned')) is bool, 'a QA owned resource needs its cleaned state')
+        path = entry.get('path')
+        require(path is None or isinstance(path, str), 'a QA owned resource path must be a string')
+        absent = None if path is None else not Path(path).exists()
+        owned[entry['name']] = {'cleaned': entry['cleaned'] and absent is not False,
+                                'evidence': 'driver: declared in its live report'}
+        if path is not None:
+            owned[entry['name']].update(path=path, path_absent=absent)
+    for name in expected:
+        owned.setdefault(name, {'cleaned': False,
+                                'evidence': 'runtime: no observation for this owned resource'})
+    return owned
+
+
+def qa_record_receipt(directory, identity, receipt):
+    """List the receipt on its attempt or job under the run lock, after writing it privately."""
+    receipts = directory / 'receipts'
+    receipts.mkdir(mode=0o700, exist_ok=True)
+    name = 'qa-' + (identity.get('task') or identity.get('job')) + '-' + receipt['replay_id'] + '.json'
+    path = receipts / name
+    require(not path.exists(), 'cleanup receipt already recorded for this replay')
+    content = json.dumps(receipt, indent=1).encode()
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, 'wb') as handle:
+        handle.write(content)
+    reference = {'path': str(path), 'sha256': hashlib.sha256(content).hexdigest()}
+    with writer_lock(directory):
+        record = json.loads((directory / 'run.json').read_text())
+        if 'job' in identity:
+            target = record['orca_jobs'][identity['job']]
+        else:
+            target = next(entry for entry in record['tasks'][identity['task']]['attempts']
+                          if entry['id'] == identity['attempt'])
+        entries = target.setdefault('qa_cleanup_receipts', [])
+        require(all(entry.get('replay_id') != receipt['replay_id'] for entry in entries),
+                'cleanup receipt already recorded')
+        entries.append({**reference, 'replay_id': receipt['replay_id'],
+                        'recorded_at': receipt['recorded_at'],
+                        'launched': (receipt.get('launch') or {}).get('launched') is True})
+        atomic(directory / 'run.json', record)
+    return reference
+
+
+def qa_launch(data):
+    """Preflight the driver, run one guarded live launch, and record the observed cleanup receipt."""
+    directory = state_root(data) / identifier(data['run_id'])
+    require(directory.is_dir() and not directory.is_symlink(), 'run missing or symlinked')
+    driver = qa_driver(data.get('driver'))
+    preflight_args = qa_arguments(data.get('preflight_args'), 'preflight_args')
+    live_args = qa_arguments(data.get('live_args'), 'live_args')
+    require(preflight_args != live_args, 'QA launch needs distinct preflight and live arguments')
+    owner = qa_prefix(data.get('owner_prefix'))
+    expected = qa_strings(data.get('expected_owned', ['child', 'scratch']), 'expected_owned')
+    require(expected, 'expected_owned must name at least one owned resource')
+    required = qa_strings(data.get('required_env', []), 'required_env')
+    env = qa_environment(data.get('env'))
+    timeout = qa_timeout(data.get('timeout_s', 120))
+    embedded = data.get('embedded_python')
+    with writer_lock(directory):
+        record = json.loads((directory / 'run.json').read_text())
+        require(record.get('qa_contract') == QA_CONTRACT, 'this run has no QA contract')
+        target, identity, commit = qa_target(record, data)
+        # The recorded attempt/job nonce is the ownership token; only the replay is fresh.
+        replay_id, nonce = uuid.uuid4().hex, target['qa_nonce']
+        # Reserve the current replay before the live work: a pending or failed newer replay
+        # invalidates every earlier receipt, so an old success can never seal the task.
+        target['latest_qa_replay_id'] = replay_id
+        atomic(directory / 'run.json', record)
+    context = {'replay_id': replay_id, 'nonce': nonce, 'owner_prefix': owner}
+    receipt = {'schema': QA_CONTRACT, 'kind': 'qa-cleanup', 'run_id': record['run_id'],
+               'replay_id': replay_id, 'nonce': nonce, 'recorded_at': observed_at(),
+               'owner_prefix': owner, **identity, 'commit': commit,
+               'driver': {'path': str(driver)}, 'expected_owned': expected,
+               'owned_resources': {}, 'scratch_dirs': [], 'files': [],
+               'harness_failures': [], 'unrelated_changes': [],
+               'launch': {'launched': False}}
+    try:
+        preflight = qa_preflight({'driver': str(driver), 'preflight_args': preflight_args,
+                                  'embedded_python': embedded, 'required_env': required,
+                                  'env': env, 'timeout_s': timeout}, context)
+    except ValueError as error:
+        receipt['harness_failures'].append({'stage': 'preflight', 'error': str(error)})
+        reference = qa_record_receipt(directory, identity, receipt)
+        raise ValueError('QA preflight blocked launch: ' + str(error)
+                         + '; cleanup receipt ' + reference['path']) from None
+    receipt['driver'] = {'path': preflight['driver'], 'sha256': preflight['driver_sha256']}
+    receipt['embedded_python'] = preflight['embedded_python']
+    receipt['env_keys'] = preflight['required_env']
+    receipt['env_verified'] = preflight['env_verified']
+    receipt['preflight'] = preflight
+    try:
+        # The preflight verdict is not a cache: re-check the exact bytes before the live work.
+        qa_sources_verified(driver, preflight, 'before launch')
+    except ValueError as error:
+        receipt['harness_failures'].append({'stage': 'source', 'error': str(error)})
+        reference = qa_record_receipt(directory, identity, receipt)
+        raise ValueError('QA launch blocked: ' + str(error)
+                         + '; cleanup receipt ' + reference['path']) from None
+    scratch = Path(tempfile.mkdtemp(prefix=owner + '-'))
+    live = scratch / 'live'
+    live.mkdir(mode=0o700)
+    report_path = scratch / 'live.json'
+    receipt['scratch_dirs'] = [str(live)]
+    receipt['files'] = [str(report_path)]
+    launch, failure = None, None
+    try:
+        launch = qa_wrapper_run(driver, live_args, nonce, timeout,
+                                qa_child_env(env, context, str(live), str(report_path)))
+        receipt['launch'] = launch
+    except ValueError as error:
+        failure = error
+    if launch is not None:
+        # A failed, timed-out or signalled child is never a passing cleanup acceptance.
+        if launch['signal_sent']:
+            receipt['harness_failures'].append(
+                {'stage': 'timeout', 'error': 'the owned child timed out and was signalled'})
+        elif launch['returncode'] != 0:
+            receipt['harness_failures'].append(
+                {'stage': 'exit', 'error': 'the owned child exited with status '
+                                           + str(launch['returncode'])})
+        try:
+            body = qa_live_report(report_path)
+            receipt['unrelated_changes'] = qa_unrelated(body.get('unrelated_changes'))
+            receipt['owned_resources'] = qa_owned_resources(expected, live, launch, body)
+        except ValueError as error:
+            failure = failure or error
+            # Keep the cleanup evidence the runtime itself observed, even without a report.
+            receipt['owned_resources'] = qa_owned_resources(expected, live, launch, {})
+    receipt['scratch_leftovers'] = qa_leftovers(live)
+    shutil.rmtree(scratch, ignore_errors=True)
+    receipt['scratch_absent'] = not scratch.exists()
+    if failure is not None:
+        receipt['harness_failures'].append({'stage': 'launch', 'error': str(failure)})
+    if receipt['harness_failures']:
+        reference = qa_record_receipt(directory, identity, receipt)
+        raise ValueError('QA launch recorded a harness failure: '
+                         + str(receipt['harness_failures'][0]['error'])
+                         + '; cleanup receipt ' + reference['path']) from None
+    try:
+        with writer_lock(directory):
+            latest = json.loads((directory / 'run.json').read_text())
+        after = qa_commit(latest, identity)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        after = None
+        receipt['harness_failures'].append({'stage': 'commit', 'error': str(error)})
+    if after is not None and after != commit:
+        receipt['harness_failures'].append(
+            {'stage': 'commit', 'error': 'the QA tree moved during the launch'})
+    if after is not None:
+        receipt['commit'] = after
+    reference = qa_record_receipt(directory, identity, receipt)
+    return {**receipt, **reference}
+
+
+def validate_qa_cleanup(record, target, identity, reference, directory):
+    """One fresh, runtime-recorded receipt: current replay, matching attempt/job and commit, own cleanup."""
+    require(isinstance(reference, dict) and isinstance(reference.get('path'), str)
+            and isinstance(reference.get('sha256'), str),
+            'QA acceptance needs the cleanup receipt from qa-launch: {path, sha256}')
+    artifact = orca_artifact(reference['path'], directory)
+    require(artifact['sha256'] == reference['sha256'], 'cleanup receipt artifact changed')
+    listed = [entry for entry in target.get('qa_cleanup_receipts') or []
+              if entry.get('path') == artifact['path'] and entry.get('sha256') == artifact['sha256']]
+    require(listed, 'cleanup receipt was not recorded for this attempt or job')
+    receipt = json.loads(Path(artifact['path']).read_text())
+    require(isinstance(receipt, dict) and receipt.get('kind') == 'qa-cleanup',
+            'not a QA cleanup receipt')
+    require(receipt.get('run_id') == record['run_id'], 'cleanup receipt run mismatch')
+    require(receipt.get('replay_id') == target.get('latest_qa_replay_id'),
+            'stale QA cleanup receipt: a newer replay replaced it')
+    for key, value in identity.items():
+        require(receipt.get(key) == value, 'cleanup receipt ' + key + ' mismatch')
+    require(receipt.get('nonce') == target.get('qa_nonce'), 'cleanup receipt nonce mismatch')
+    require(datetime.fromisoformat(receipt['recorded_at'])
+            >= datetime.fromisoformat(target['created_at']), 'cleanup receipt predates the attempt')
+    require(receipt.get('harness_failures') == [],
+            'QA harness failures: ' + json.dumps(receipt.get('harness_failures')))
+    prefix = receipt.get('owner_prefix')
+    require(isinstance(prefix, str) and prefix.startswith('qa') and len(prefix) > 2,
+            'cleanup receipt owner prefix must start with qa')
+    expected = receipt.get('expected_owned')
+    require(isinstance(expected, list) and expected
+            and all(isinstance(name, str) and name for name in expected),
+            'cleanup receipt has no expected owned resources')
+    owned = receipt.get('owned_resources')
+    require(isinstance(owned, dict), 'cleanup receipt has no owned resource observations')
+    for name in expected:
+        entry = owned.get(name)
+        require(isinstance(entry, dict) and entry.get('cleaned') is True,
+                'owned resource not cleaned: ' + name)
+    for path in receipt.get('scratch_dirs') or []:
+        require(not Path(path).exists(), 'QA scratch still present: ' + path)
+    for path in receipt.get('files') or []:
+        require(not Path(path).exists(), 'QA file still present: ' + path)
+    launch = receipt.get('launch') or {}
+    require(launch.get('launched') is True, 'cleanup receipt records no live launch')
+    require(launch.get('reaped') is True, 'the owned child was not reaped')
+    if launch.get('signal_sent'):
+        require(launch.get('identity_verified') is True,
+                'signaled child identity was not verified')
+    for change in receipt.get('unrelated_changes') or []:
+        require(isinstance(change, dict) and change.get('attributed') is not True,
+                'unattributed inventory change is attributed: ' + str(change.get('path')))
+    return {'path': artifact['path'], 'sha256': artifact['sha256'],
+            'replay_id': receipt['replay_id'], 'commit': receipt['commit'],
+            'unrelated_changes': receipt.get('unrelated_changes') or []}
 
 
 def settled_age(record, attempt):
@@ -1546,7 +2067,10 @@ def update_task(command, data, record, directory):
                                  'requested_profile': requested_profile(record, task, data),
                                  'profile_authorization': data.get('profile_authorization'),
                                  'status': 'ready', 'report_path': str(directory / 'reports' /
-                                 (data['task'] + '-' + attempt_id + '.json'))})
+                                 (data['task'] + '-' + attempt_id + '.json')),
+                                 **({'qa_nonce': uuid.uuid4().hex}
+                                    if task['role'] == 'qa'
+                                    and record.get('qa_contract') == QA_CONTRACT else {})})
         return
     require(task['attempts'], 'no task attempt')
     attempt = task['attempts'][-1]
@@ -1671,7 +2195,10 @@ def update_task(command, data, record, directory):
                                  'profile_authorization': data.get('profile_authorization', attempt.get('profile_authorization')),
                                  'base': head, 'status': 'ready', 'previous_attempt': attempt['id'],
                                  'report_path': str(directory / 'reports' /
-                                 (data['task'] + '-' + attempt_id + '.json'))})
+                                 (data['task'] + '-' + attempt_id + '.json')),
+                                 **({'qa_nonce': uuid.uuid4().hex}
+                                    if task['role'] == 'qa'
+                                    and record.get('qa_contract') == QA_CONTRACT else {})})
         if acknowledgement:
             record['evidence'].append({'settled_acknowledgement': acknowledgement})
     elif command == 'handoff':
@@ -1705,7 +2232,10 @@ def update_task(command, data, record, directory):
                                  'profile_authorization': data.get('profile_authorization', attempt.get('profile_authorization')),
                                  'status': 'ready', 'previous_attempt': attempt['id'],
                                  'report_path': str(directory / 'reports' /
-                                 (data['task'] + '-' + attempt_id + '.json'))})
+                                 (data['task'] + '-' + attempt_id + '.json')),
+                                 **({'qa_nonce': uuid.uuid4().hex}
+                                    if task['role'] == 'qa'
+                                    and record.get('qa_contract') == QA_CONTRACT else {})})
     elif command == 'cleanup-check':
         require(task['verified'] and data.get('observation') == attempt['resource'],
                 'verified task and current ownership required')
@@ -1804,6 +2334,13 @@ def update_task(command, data, record, directory):
         if record.get('profile_contract') == 1:
             report_profile(task, attempt, report)
         purpose = purpose_of(task)
+        cleanup = None
+        if record.get('qa_contract') == QA_CONTRACT and task['role'] == 'qa' \
+                and purpose == 'acceptance':
+            cleanup = validate_qa_cleanup(record, attempt,
+                                          {'task': data['task'], 'attempt': attempt['id'],
+                                           'commit': data['commit']},
+                                          data.get('cleanup_receipt'), directory)
         checks = data['evidence']
         if purpose == 'acceptance' and gate_contract(record) >= GATE_CONTRACT:
             # An acceptance seal must carry its own successful independent checks for this commit.
@@ -1827,6 +2364,7 @@ def update_task(command, data, record, directory):
         record['evidence'].append({'task': data['task'], 'attempt': attempt['id'],
                                    'commit': data['commit'], 'verification': data['evidence'],
                                    'test_results': proof, 'profile_proof': profile,
+                                   **({'qa_cleanup': cleanup} if cleanup else {}),
                                    **({'settled_acknowledgement': acknowledgement}
                                       if acknowledgement else {})})
     else:
@@ -2187,8 +2725,12 @@ def main():
         command = 'orca-report'
     standalone = {'select': select, 'select-host': select_hosts, 'profiles': profiles, 'wait': wait,
                   'herdr-project-roles': herdr_project_roles, 'validate-report': validate_report_command,
-                  'create': create, 'migrate-orca': migrate_orca, 'orca-task': orca_task}
-    result = standalone[command](data) if command in standalone else run_command(command, data)
+                  'create': create, 'migrate-orca': migrate_orca, 'orca-task': orca_task,
+                  'qa-preflight': lambda payload: {'ok': True, **qa_preflight(payload)}}
+    if command == 'qa-launch':
+        result = qa_launch(data)
+    else:
+        result = standalone[command](data) if command in standalone else run_command(command, data)
     print(json.dumps(result))
 
 

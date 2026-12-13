@@ -2,6 +2,8 @@
 """Behavior tests through deliver-runtime's JSON CLI, plus delivery doc guards."""
 import json
 import hashlib
+import importlib.machinery
+import importlib.util
 import os
 import subprocess
 import tempfile
@@ -16,7 +18,48 @@ FIXTURE_PROFILE = {'harness': 'pi', 'model': 'deepseek/deepseek-flash',
                    'effort': 'high', 'mode': 'default'}
 FIXTURE_PROFILES = {role: {'harness': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'medium', 'mode': 'auto'}
                     for role in ('planner', 'implementer', 'reviewer', 'qa')}
+# One portable QA driver: it reports the argv and env it saw, then its owned resources.
+QA_DRIVER = '''#!/usr/bin/env python3
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
 
+args = sys.argv[1:]
+scratch = Path(os.environ['DELIVER_QA_SCRATCH'])
+report = Path(os.environ['DELIVER_QA_REPORT'])
+nonce = os.environ['DELIVER_QA_NONCE']
+nul = chr(0)
+probe = scratch / 'probe'
+probe.write_text('probe')
+probe.unlink()
+if '--no-report' in args:
+    raise SystemExit(0)
+if '--bad-json' in args:
+    report.write_text('not json')
+    raise SystemExit(0)
+digest = {key: hashlib.sha256((nonce + nul + key + nul + value).encode()).hexdigest()
+          for key, value in os.environ.items() if not key.startswith('DELIVER_QA_')}
+body = {'argv': args, 'env_digest': digest,
+        'embedded_python_sources': [], 'owned': [], 'unrelated_changes': []}
+if '--leak' in args:
+    probe.write_text('left behind')
+if '--owned' in args:
+    owned = scratch / 'owned'
+    owned.write_text('owned')
+    if '--owned-kept' not in args:
+        owned.unlink()
+    body['owned'].append({'name': 'probe-file', 'path': str(owned),
+                          'cleaned': not owned.exists()})
+if '--attributed' in args:
+    body['unrelated_changes'].append({'path': str(scratch / 'native'), 'attributed': True})
+elif '--unrelated' in args:
+    body['unrelated_changes'].append({'path': '/tmp/unrelated-native', 'attributed': False})
+report.write_text(json.dumps(body))
+if '--exit-42' in args:
+    raise SystemExit(42)
+'''
 
 class RuntimeTests(unittest.TestCase):
     def call(self, command, payload, ok=True):
@@ -1699,7 +1742,7 @@ class RuntimeTests(unittest.TestCase):
                                       'purpose': 'implement', 'approved': {'tickets': 'DLV-33'}})
         return repo, {'state_root': str(root / 'state'), 'run_id': record['run_id']}
 
-    def seal_task(self, payload, verify=True, checks=None):
+    def seal_task(self, payload, verify=True, checks=None, cleanup_receipt=None):
         """Bind the profile, report, and independently verify one dispatched attempt."""
         self.bind_fixture_profile(payload)
         attempt = self.call('show', payload)['tasks'][payload['task']]['attempts'][-1]
@@ -1712,15 +1755,35 @@ class RuntimeTests(unittest.TestCase):
                              'asynchronous_contract': 'fixture: the synthetic worker settled'})
         if not verify:
             return report
+        evidence = checks if checks is not None else 'independent fixture check'
         return self.call('verify', {**payload, 'commit': report['commit'], 'host': 'fixture',
-                                    'evidence': checks if checks is not None
-                                    else 'independent fixture check'})
+                                    'evidence': evidence,
+                                    **({'cleanup_receipt': cleanup_receipt}
+                                       if cleanup_receipt else {})})
+
+    def qa_driver(self, root, name='qa-driver.py', text=None):
+        path = root / name
+        path.write_text(QA_DRIVER if text is None else text)
+        path.chmod(0o700)
+        return path
+
+    def qa_launch(self, payload, driver, live, ok=True, **extra):
+        return self.call('qa-launch', {**payload, 'driver': str(driver),
+                                       'preflight_args': ['--preflight'], 'live_args': live,
+                                       'owner_prefix': 'qaDLV43', 'timeout_s': 20, **extra},
+                         ok=ok)
 
     def seal_acceptance(self, payload):
-        """Seal an acceptance task with the structured green checks its gate requires."""
-        attempt = self.call('show', payload)['tasks'][payload['task']]['attempts'][-1]
+        """Seal an acceptance task; only the qa role carries a QA cleanup receipt."""
+        task = self.call('show', payload)['tasks'][payload['task']]
+        attempt = task['attempts'][-1]
+        receipt = None
+        if task['role'] == 'qa':
+            receipt = self.qa_launch(payload, self.qa_driver(Path(payload['state_root']).parent),
+                                     ['--live'])
         return self.seal_task(payload, checks=[{'command': ['python3', 'tests/test-deliver-runtime.py'],
-                                               'exit_code': 0, 'commit': attempt['base']}])
+                                               'exit_code': 0, 'commit': attempt['base']}],
+                              cleanup_receipt=receipt)
 
     def test_a_settled_report_refuses_a_stage_transition_until_it_is_processed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -3079,6 +3142,149 @@ class RuntimeTests(unittest.TestCase):
             self.call('wait', {**payload, 'tail_lines': invalid}, ok=False)
 
 
+    def test_herdr_qa_verify_requires_fresh_scoped_cleanup_and_ignores_unrelated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo, run = self.setup_run(root)
+            driver = self.qa_driver(root)
+            first = self.stage_task(root, repo, run, 'qa-accept', pane='w2:p1',
+                                    purpose='acceptance', role='qa')
+            report = self.seal_task(first, verify=False)
+            checks = [{'command': ['python3', 'tests/test-deliver-runtime.py'], 'exit_code': 0,
+                       'commit': report['commit']}]
+            # The base accepts a QA acceptance seal with no cleanup evidence at all.
+            self.assertIn('cleanup receipt', self.call('verify', {
+                **first, 'commit': report['commit'], 'host': 'fixture', 'evidence': checks}, ok=False))
+            stale = self.qa_launch(first, driver, ['--live', '--owned'])
+            # A followup attempt on the same tree supersedes that receipt for good.
+            self.call('followup', {**first, 'evidence': 'the same tree is replayed by the QA role'})
+            second = {**first, 'attempt': self.call('show', first)[
+                'tasks']['qa-accept']['attempts'][-1]['id']}
+            self.trust_attempt(second)
+            self.call('dispatch-intent', {**second, 'prompt': 'replay the QA driver'})
+            replay = self.seal_task(second, verify=False)
+            verify = {**second, 'commit': replay['commit'], 'host': 'fixture',
+                      'evidence': [{'command': ['python3', 'tests/test-deliver-runtime.py'],
+                                    'exit_code': 0, 'commit': replay['commit']}]}
+            self.assertIn('was not recorded', self.call(
+                'verify', {**verify, 'cleanup_receipt': stale}, ok=False))
+            superseded = self.qa_launch(second, driver, ['--live', '--owned'])
+            leaked = self.qa_launch(second, driver, ['--live', '--leak', '--owned'])
+            self.assertIn('stale QA cleanup receipt', self.call(
+                'verify', {**verify, 'cleanup_receipt': superseded}, ok=False))
+            self.assertIn('owned resource not cleaned: scratch', self.call(
+                'verify', {**verify, 'cleanup_receipt': leaked}, ok=False))
+            # A failed live exit is retained as a harness failure and invalidates the success.
+            passed = self.qa_launch(second, driver, ['--live', '--owned'])
+            exited = self.qa_launch(second, driver, ['--live', '--exit-42'], ok=False)
+            self.assertIn('exited with status 42', exited)
+            failed = self.call('show', second)[
+                'tasks']['qa-accept']['attempts'][-1]['qa_cleanup_receipts'][-1]
+            self.assertEqual(json.loads(Path(failed['path']).read_text())[
+                'harness_failures'][0]['stage'], 'exit')
+            self.assertIn('QA harness failures', self.call(
+                'verify', {**verify, 'cleanup_receipt': failed}, ok=False))
+            self.assertIn('stale QA cleanup receipt', self.call(
+                'verify', {**verify, 'cleanup_receipt': passed}, ok=False))
+            broken = self.qa_driver(root, 'broken.sh', '#!/usr/bin/env bash\nif true; then\n  echo broken\n')
+            self.qa_launch(second, broken, ['--live'], ok=False)
+            failed = self.call('show', second)[
+                'tasks']['qa-accept']['attempts'][-1]['qa_cleanup_receipts'][-1]
+            self.assertIn('QA harness failures', self.call(
+                'verify', {**verify, 'cleanup_receipt': failed}, ok=False))
+            attributed = self.qa_launch(second, driver, ['--live', '--owned', '--attributed'])
+            self.assertIn('is attributed', self.call(
+                'verify', {**verify, 'cleanup_receipt': attributed}, ok=False))
+            fresh = self.qa_launch(second, driver, ['--live', '--owned', '--unrelated'])
+            record = self.call('verify', {**verify, 'cleanup_receipt': fresh})
+            self.assertTrue(record['tasks']['qa-accept']['verified'])
+            self.assertEqual(record['evidence'][-1]['qa_cleanup']['replay_id'],
+                             fresh['replay_id'])
+            self.assertEqual(fresh['unrelated_changes'],
+                             [{'path': '/tmp/unrelated-native', 'attributed': False}])
+            self.assertIn('unverified report', self.call('followup', second, ok=False))
+
+    def test_orca_qa_verify_requires_fresh_scoped_cleanup_and_ignores_unrelated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo, prior = self.setup_run(root)
+            profile = {'harness': 'pi', 'model': 'deepseek/deepseek-flash', 'effort': 'high'}
+            record = self.call('create', {'state_root': str(root / 'state'), 'repo': str(repo),
+                                          'host': {'host': 'orca', 'session': 'runtime',
+                                                   'pane': 'caller'},
+                                          'profiles': {'qa': profile}, 'base': 'main',
+                                          'branch': 'main',
+                                          'approved': {'brief': 'fixture', 'plan': 'fixture',
+                                                       'seams': ['CLI']}})
+            run = {**prior, 'run_id': record['run_id']}
+            worktree = root / 'worker'
+            self.git(repo, 'worktree', 'add', '-q', '-b', 'qa', str(worktree), 'main')
+            driver = self.qa_driver(root)
+            artifact = root / 'state' / record['run_id'] / 'qa.md'
+            artifact.write_text('QA before/after evidence at the reviewed commit.\n')
+            output = artifact.with_name('independent.txt')
+            output.write_text('independent git diff --check passed\n')
+            packet = {'target': 'the delivered integration tree',
+                      'change': 'run the real QA smokes',
+                      'constraints': 'owned scratch only',
+                      'ownership': 'QA evidence artifact only',
+                      'acceptance': 'the change works and owned inventory is clean',
+                      'purpose': 'acceptance', 'profile': profile,
+                      'report_path': str(artifact),
+                      'verification_commands': [['git', 'diff', '--check']]}
+            intent = {**run, 'job': 'qa', 'request_id': 'req', 'native_run': 'native',
+                      'native_task': 'task', 'role': 'qa', 'worktree': str(worktree),
+                      'branch': 'qa', 'base': record['baseline'], 'packet': packet}
+            self.call('orca-intent', intent)
+            self.call('orca-receipt', {**intent, 'dispatch': 'dispatch1',
+                                       'evidence': 'native receipt'})
+            self.call('orca-report', {**intent, 'dispatch': 'dispatch1', 'outcome': 'succeeded',
+                                      'commit': record['baseline'], 'checks': ['qa passed'],
+                                      'questions': [], 'artifact_path': str(artifact),
+                                      'evidence': 'native worker_done'})
+            second = {**run, 'job': 'qa2', 'request_id': 'req2', 'native_run': 'native',
+                      'native_task': 'task2', 'role': 'qa', 'worktree': str(worktree),
+                      'branch': 'qa', 'base': record['baseline'], 'packet': packet}
+            self.call('orca-intent', second)
+            self.call('orca-receipt', {**second, 'dispatch': 'dispatch2',
+                                       'evidence': 'native receipt'})
+            self.call('orca-report', {**second, 'dispatch': 'dispatch2', 'outcome': 'succeeded',
+                                      'commit': record['baseline'], 'checks': ['qa passed'],
+                                      'questions': [], 'artifact_path': str(artifact),
+                                      'evidence': 'native worker_done'})
+            gate = {**run, 'job': 'qa2', 'dispatch': 'dispatch2', 'commit': record['baseline'],
+                    'host': 'runtime', 'evidence': 'independent inspection',
+                    'verification': {'stage': 'qa', 'checks': [{
+                        'argv': ['git', 'diff', '--check'], 'exit_code': 0,
+                        'commit': record['baseline'], 'output_path': str(output)}]}}
+            # The base accepts a QA acceptance seal with no cleanup evidence at all.
+            self.assertIn('cleanup receipt', self.call('orca-verify', gate, ok=False))
+            stale = self.qa_launch({**run, 'job': 'qa', 'dispatch': 'dispatch1'}, driver,
+                                   ['--live', '--owned'])
+            self.assertIn('was not recorded', self.call(
+                'orca-verify', {**gate, 'cleanup_receipt': stale}, ok=False))
+            # The same exit gate: a failed live child cannot seal and supersedes the success.
+            passed = self.qa_launch({**run, 'job': 'qa2', 'dispatch': 'dispatch2'}, driver,
+                                    ['--live', '--owned'])
+            exited = self.qa_launch({**run, 'job': 'qa2', 'dispatch': 'dispatch2'}, driver,
+                                    ['--live', '--exit-42'], ok=False)
+            self.assertIn('exited with status 42', exited)
+            failed = self.call('show', run)['orca_jobs']['qa2']['qa_cleanup_receipts'][-1]
+            self.assertEqual(json.loads(Path(failed['path']).read_text())[
+                'harness_failures'][0]['stage'], 'exit')
+            self.assertIn('QA harness failures', self.call(
+                'orca-verify', {**gate, 'cleanup_receipt': failed}, ok=False))
+            self.assertIn('stale QA cleanup receipt', self.call(
+                'orca-verify', {**gate, 'cleanup_receipt': passed}, ok=False))
+            fresh = self.qa_launch({**run, 'job': 'qa2', 'dispatch': 'dispatch2'}, driver,
+                                   ['--live', '--owned', '--unrelated'])
+            verified = self.call('orca-verify', {**gate, 'cleanup_receipt': fresh})
+            self.assertTrue(verified['orca_jobs']['qa2']['verified'])
+            self.assertEqual(verified['evidence'][-1]['qa_cleanup']['replay_id'],
+                             fresh['replay_id'])
+            self.assertFalse(verified['orca_jobs']['qa']['verified'])
+
+
 REPO = Path(__file__).resolve().parents[1]
 ACTIVE_DOCS = ('skills/deliver/SKILL.md', 'README.md', 'examples/first-delivery.md',
                'GLOSSARY.md', 'skills/deliver-setup/SKILL.md',
@@ -3145,6 +3351,22 @@ class DocGuardTests(unittest.TestCase):
         self.assertIn("('brief', 'plan', 'seams')", runtime)
         self.assertIn('approved plan and seams or purpose-specific authorization required', runtime)
         self.assertIn('ExitPlanMode', self.text('skills/deliver/adapters/herdr.md'))
+
+
+def load_tests(loader, tests, pattern):
+    """The default CI command reaches the separately classified guard and bootstrap files."""
+    root = Path(__file__).resolve().parent
+    for name in ('test-deliver-qa-process.py', 'test-deliver-qa-guard.py'):
+        path = root / name
+        if path.is_file():
+            source = importlib.machinery.SourceFileLoader(name.replace('.', '_'), str(path))
+            spec = importlib.util.spec_from_loader(source.name, source)
+            module = importlib.util.module_from_spec(spec)
+            source.exec_module(module)
+            tests.addTests(loader.loadTestsFromModule(module))
+    return tests
+
+
 
 
 if __name__ == '__main__':

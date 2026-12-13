@@ -49,7 +49,7 @@ caller/session membership, and select one adapter for the run:
 - Multiple confirmed hosts: ask the user to choose among them. Broken or ambiguous context: stop with the failed check.
 - No adapter matches: tell the user which host you are in and stop.
 
-The helpers `deliver-runtime` and `deliver-orca-preflight` ship with this skill as `scripts/deliver-runtime.py` and `scripts/deliver-orca-preflight.py`. Run each as `python3 <this skill's directory>/scripts/<name>.py`, wherever these references name the helper.
+The helpers `deliver-runtime`, `deliver-orca-preflight` and `deliver-qa-process` ship with this skill as `scripts/deliver-runtime.py`, `scripts/deliver-orca-preflight.py` and `scripts/deliver-qa-process.py`. Run each as `python3 <this skill's directory>/scripts/<name>.py`, wherever these references name the helper.
 
 This skill builds on other skills and their file formats. When one is missing, or behaves differently from what [references/dependencies.md](references/dependencies.md) records, use that file's fallback and name the dependency in your report.
 

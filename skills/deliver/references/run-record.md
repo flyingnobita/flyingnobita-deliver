@@ -55,6 +55,22 @@ record explicitly created with `orca_contract: 1` also keeps those gates: that
 contract carries no typed packet and cannot seal an acceptance, and it exists
 only to recover an existing run.
 
+New runs record `qa_contract: 1`. `attempt`, `followup` and `handoff` on a `qa`
+task, and `orca-intent` for a `qa` job, record `created_at` and a `qa_nonce`.
+`qa-launch` reserves `latest_qa_replay_id` before the live work, binds the receipt to
+that attempt or job, its dispatch, the observed commit and the nonce, appends
+`{path, sha256, replay_id, recorded_at, launched}` under the attempt's or job's
+`qa_cleanup_receipts`, and records an observed `qa-cleanup` artifact in the run's
+`receipts` directory. `verify` on a `qa` acceptance task, and `orca-verify` on a `qa`
+acceptance packet in an Orca contract-2 run, require `cleanup_receipt:{path, sha256}`:
+a newer replay invalidates earlier receipts even when it fails, and another attempt's
+or job's receipt, a different commit or nonce, uncleaned owned resources, a present
+scratch path, an unverified signal or a recorded harness failure is refused.
+A nonzero or signalled live child, a changed driver or declared payload, and a failed
+preflight are harness failures: the receipt retains the observed cleanup inventory and
+still refuses. Unattributed `unrelated_changes` are preserved. Historical records
+without `qa_contract` verify as before.
+
 A task's `purpose` types what its verification proves: `preparation`,
 `findings`, `implementation` or `acceptance` (default `implementation`).
 `verify` seals that purpose, the commit, its tree and the checks it saw. Only an

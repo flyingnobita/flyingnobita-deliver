@@ -126,7 +126,7 @@ Record the chosen target as `approved.qa` when you `approve`, or with a later
 with role `qa` (`purpose:"acceptance"` on its Orca packet) and seal it against
 the same integration tree; the reviewer's seal does not stand in for it.
 
-Gate: QA's before-and-after evidence shows the change works in the real environment, and the starting state is restored.
+Gate: QA's before-and-after evidence shows the change works in the real environment, the resources it created are gone, and any unrelated inventory change is recorded without attribution. A QA acceptance seal through `verify` or `orca-verify` also carries the fresh `qa-launch` cleanup receipt for that attempt, job and commit.
 
 A QA result that contradicts the brief (the bug does not reproduce, the fix exposes a new problem) is a scope change: stop, present the evidence and options with a recommendation, and resume with the user's decision through build and review.
 
