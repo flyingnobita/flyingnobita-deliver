@@ -218,6 +218,65 @@ class OwnedChildTests(unittest.TestCase):
             self.assertFalse(failed['signal_sent'])
             self.assertIsNone(failed['identity'])
             self.assertIn('unreadable', failed['reason'])
+            # A native boot read that fails at signal time is the same refusal, not a crash.
+            slow = self.child(root, 'import time\ntime.sleep(0.4)\n')
+            real_boot = process.boot_id
+            boots = {'reads': 0}
+
+            def flaky_boot():
+                boots['reads'] += 1
+                if boots['reads'] > 1:
+                    raise OSError('boot id unreadable')
+                return real_boot()
+
+            process.boot_id = flaky_boot
+            try:
+                boot_failed = process.run_owned_foreground(
+                    [sys.executable, str(slow)], 'qa-' + uuid.uuid4().hex, timeout_s=0.1,
+                    env={'PATH': os.environ['PATH']})
+            finally:
+                process.boot_id = real_boot
+            self.assertEqual(boot_failed['action'], 'refused')
+            self.assertFalse(boot_failed['signal_sent'])
+            self.assertTrue(boot_failed['reaped'])
+            self.assertIn('boot id unreadable', boot_failed['reason'])
+            # A native read that fails before the first inspection is refused, not crashed.
+            quicker = self.child(root, 'import time\ntime.sleep(0.2)\n')
+
+            def unreadable_boot():
+                raise OSError('boot id unreadable')
+
+            process.boot_id = unreadable_boot
+            try:
+                unread = process.run_owned_foreground(
+                    [sys.executable, str(quicker)], 'qa-' + uuid.uuid4().hex, timeout_s=0.5,
+                    env={'PATH': os.environ['PATH']})
+            finally:
+                process.boot_id = real_boot
+            self.assertEqual(unread['action'], 'released')
+            self.assertFalse(unread['signal_sent'])
+            self.assertIsNone(unread['identity'])
+            self.assertIn('start identity was not observed', unread['reason'])
+            # A refused child that outlives the bounded wait is left untouched and unreaped.
+            lingering = self.child(root, 'import time\ntime.sleep(0.6)\n')
+            wait = process.REFUSAL_WAIT_S
+            process.REFUSAL_WAIT_S = 0.2
+            process.read_process = broken
+            hits['reads'] = 0
+            try:
+                last = process.run_owned_foreground(
+                    [sys.executable, str(lingering)], 'qa-' + uuid.uuid4().hex, timeout_s=0.1,
+                    env={'PATH': os.environ['PATH']})
+            finally:
+                process.read_process = real
+                process.REFUSAL_WAIT_S = wait
+            self.assertEqual(last['action'], 'refused')
+            self.assertFalse(last['signal_sent'])
+            self.assertFalse(last['reaped'])
+            try:
+                os.waitpid(last['pid'], 0)
+            except ChildProcessError:
+                pass
 
 
 class QaLaunchTests(unittest.TestCase):
@@ -315,6 +374,8 @@ class QaLaunchTests(unittest.TestCase):
             self.assertEqual(failure['harness_failures'][0]['stage'], 'exit')
             self.assertTrue(failure['owned_resources'])
             self.assertTrue(failure['scratch_absent'])
+            for path in failure['scratch_dirs']:
+                self.assertFalse(Path(path).exists())
             self.assertIn('timed out', self.launch(payload, driver, ['--preflight'],
                                                    ['--live', '--sleep'], timeout_s=1,
                                                    ok=False))
@@ -336,6 +397,37 @@ class QaLaunchTests(unittest.TestCase):
             recorded = self.call('show', payload)[
                 'tasks']['qa-live']['attempts'][-1]['qa_cleanup_receipts'][-1]
             self.assertNotIn(canary, Path(recorded['path']).read_text())
+            # The wrapper-error path must not persist child output either: this driver writes
+            # the canary to both streams and then makes its own wrapper fail.
+            wrapper_canary = 'qa-wrapper-canary-not-a-credential'
+            noisy_live = self.write_driver(root, 'noisy-live.py', (
+                "#!/usr/bin/env python3\nimport hashlib, json, os, signal, sys\n"
+                "from pathlib import Path\nargs = sys.argv[1:]\n"
+                f"print({wrapper_canary!r}, file=sys.stderr, flush=True)\n"
+                f"print({wrapper_canary!r}, flush=True)\n"
+                "if '--live' in args:\n"
+                "    os.kill(os.getppid(), signal.SIGTERM)\n"
+                "    raise SystemExit(0)\n"
+                "nonce = os.environ['DELIVER_QA_NONCE']\nsep = chr(0)\n"
+                "digest = {key: hashlib.sha256((nonce + sep + key + sep + value).encode()).hexdigest()\n"
+                "          for key, value in os.environ.items() if not key.startswith('DELIVER_QA_')}\n"
+                "Path(os.environ['DELIVER_QA_REPORT']).write_text("
+                "json.dumps({'argv': args, 'env_digest': digest}))\n"))
+            wrapper_error = self.launch(payload, noisy_live, ['--preflight'], ['--live'],
+                                        ok=False)
+            self.assertIn('owned-child wrapper failed with exit', wrapper_error)
+            self.assertNotIn(wrapper_canary, wrapper_error)
+            recorded = self.call('show', payload)[
+                'tasks']['qa-live']['attempts'][-1]['qa_cleanup_receipts'][-1]
+            self.assertNotIn(wrapper_canary, Path(recorded['path']).read_text())
+            self.assertNotIn(wrapper_canary, (Path(run['state_root']) / run['run_id']
+                                              / 'run.json').read_text())
+            wrapper_receipt = json.loads(Path(recorded['path']).read_text())
+            self.assertEqual(wrapper_receipt['harness_failures'][0]['error'],
+                             'the owned-child wrapper failed with exit -15')
+            self.assertTrue(wrapper_receipt['scratch_absent'])
+            for path in wrapper_receipt['scratch_dirs']:
+                self.assertFalse(Path(path).exists())
             # The bytes preflighted and launched must be the same file content.
             marker = root / 'self-swap-ran'
             swapping = self.write_driver(root, 'swapping.py')

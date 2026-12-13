@@ -1039,8 +1039,9 @@ def qa_wrapper_run(driver, live_args, nonce, timeout, env):
                                 env=env, capture_output=True, text=True, timeout=timeout * 2 + 60)
     except subprocess.TimeoutExpired:
         raise ValueError('the owned-child wrapper timed out') from None
-    require(result.returncode == 0, 'the owned-child wrapper failed: '
-            + (result.stderr.strip()[-400:] or 'exit ' + str(result.returncode)))
+    # Exit status only: the child inherits the wrapper's stderr, so its text may be caller data.
+    require(result.returncode == 0,
+            'the owned-child wrapper failed with exit ' + str(result.returncode))
     try:
         launch = json.loads(result.stdout)
     except ValueError:

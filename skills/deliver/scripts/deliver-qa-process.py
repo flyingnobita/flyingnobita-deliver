@@ -12,6 +12,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 POLL_S = 0.02
 REFUSAL_WAIT_S = 10.0
+# A process-table or boot read that fails at any boundary is a refusal, never a crash.
+READ_FAILURES = (ValueError, OSError, KeyError, subprocess.SubprocessError)
 
 
 def require(condition, message):
@@ -65,7 +67,7 @@ def read_process(pid):
 def verify_identity(pid, baseline):
     try:
         live = read_process(pid)
-    except ValueError as error:
+    except READ_FAILURES as error:
         return {'verified': False, 'action': 'refused', 'reason': str(error)}
     marker = baseline['marker']
     checks = {
@@ -94,9 +96,9 @@ def run_owned_foreground(command, marker, timeout_s, release_file=None, env=None
                             env=env, cwd=cwd)
     try:
         baseline = read_process(proc.pid)
-    except ValueError:
-        # A quick child can exit before the first inspection; without a start identity
-        # this wrapper never signals. Wait for the child and report what was observed.
+    except READ_FAILURES:
+        # A quick child can exit before the first inspection; a native read can also fail.
+        # Without a start identity this wrapper never signals: wait and report what it saw.
         baseline = None
     if baseline is not None:
         baseline['marker'] = marker
