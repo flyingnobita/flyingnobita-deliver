@@ -26,6 +26,8 @@ runtime_tests = load(RUNTIME_TESTS, 'runtime_tests')
 
 
 class GuardTests(unittest.TestCase):
+    run_cli = runtime_tests.RuntimeTests.run_cli
+    show = runtime_tests.RuntimeTests.show
     call = runtime_tests.RuntimeTests.call
     git = runtime_tests.RuntimeTests.git
     setup_run = runtime_tests.RuntimeTests.setup_run
@@ -53,7 +55,7 @@ class GuardTests(unittest.TestCase):
             record = self.call('verify', {**payload, 'commit': report['commit'], 'host': 'fixture',
                                           'evidence': [{'command': ['python3', 'tests/test-deliver-runtime.py'],
                                                         'exit_code': 0,
-                                                        'commit': report['commit']}]})
+                                                        'commit': report['commit']}]}, full=True)
             self.assertTrue(record['tasks']['qa-legacy']['verified'])
             # A contract-2 Orca record predating the QA contract keeps its older gates too.
             profile = {'harness': 'pi', 'model': 'deepseek/deepseek-flash', 'effort': 'high'}
@@ -93,7 +95,7 @@ class GuardTests(unittest.TestCase):
             record = self.call('orca-verify', {**run2, 'job': 'qa', 'dispatch': 'dispatch',
                                                'commit': orca['baseline'], 'host': 'runtime',
                                                'evidence': 'legacy independent inspection',
-                                               'verification': proof})
+                                               'verification': proof}, full=True)
             self.assertTrue(record['orca_jobs']['qa']['verified'])
 
     def test_preparation_qa_and_non_qa_tasks_keep_existing_verify_and_cleanup_check(self):
@@ -105,13 +107,13 @@ class GuardTests(unittest.TestCase):
             self.seal_task(preparation)
             review = self.stage_task(root, repo, run, 'review', pane='w3:p1',
                                      purpose='acceptance', role='reviewer')
-            base = self.call('show', review)['tasks']['review']['attempts'][-1]['base']
+            base = self.show(review)['tasks']['review']['attempts'][-1]['base']
             self.seal_task(review, checks=[{'command': ['python3', 'tests/test-deliver-runtime.py'],
                                             'exit_code': 0, 'commit': base}])
-            attempt = self.call('show', preparation)['tasks']['qa-prep']['attempts'][-1]
+            attempt = self.show(preparation)['tasks']['qa-prep']['attempts'][-1]
             record = self.call('cleanup-check', {**preparation,
                                                  'observation': attempt['resource'],
-                                                 'landed': attempt['base']})
+                                                 'landed': attempt['base']}, full=True)
             self.assertTrue(record['tasks']['qa-prep']['attempts'][-1]['cleanup_checked'])
 
 

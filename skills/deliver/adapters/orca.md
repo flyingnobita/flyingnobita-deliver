@@ -69,7 +69,11 @@ contract as a native report.
 State defaults to `~/.local/state/flyingnobita-deliver/<run_id>/run.json`.
 Save brief, plan, approvals and reports beside it, outside project commits.
 For a delivery, use `approve` only after the user's brief confirmation at the grilling stop and the orchestrator's check of the plan and seams against the code. `checkpoint` records
-stage/evidence; `show` recovers it. The helper records evidence supplied by the
+stage/evidence; `show` reads a compact view of it and `show --full` recovers the
+whole record. A mutating command returns a compact receipt — `run_id`,
+`command`, `status` and the changed job's ID, plus its report path once one is
+recorded — so pass `--full` when you need the record. Early intents and receipts
+carry the job ID and status only. The helper records evidence supplied by the
 coordinator; it neither validates native authority nor runs tests for you.
 
 For resource mutations use `operation-intent` before the native command and
@@ -110,6 +114,8 @@ arguments or properly quoted argv; do not interpolate task text as shell code.
 
 Each Task brief names target, change, constraints, ownership and observable
 acceptance; points to the approved artifacts and relevant role instructions;
+ends with the [result block](../references/pipeline.md#result-block) — at most
+five short status lines, each at most 120 characters, then the evidence paths;
 and requires the native preamble's exact lifecycle commands. Workers read
 follow-ups at natural checkpoints, send one `worker_done` with actual IDs,
 outcome, checks and report path, then idle. Implementers follow

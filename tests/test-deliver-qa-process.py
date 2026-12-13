@@ -280,6 +280,8 @@ class OwnedChildTests(unittest.TestCase):
 
 
 class QaLaunchTests(unittest.TestCase):
+    run_cli = runtime_tests.RuntimeTests.run_cli
+    show = runtime_tests.RuntimeTests.show
     call = runtime_tests.RuntimeTests.call
     git = runtime_tests.RuntimeTests.git
     setup_run = runtime_tests.RuntimeTests.setup_run
@@ -351,7 +353,7 @@ class QaLaunchTests(unittest.TestCase):
             edited.write_text(DRIVER.replace('args = sys.argv[1:]', 'args = sys.argv[1]'))
             self.assertIn('preflight blocked launch',
                           self.launch(payload, edited, ['--preflight'], ['--live'], ok=False))
-            blocked = self.call('show', payload)['tasks']['qa-live']['attempts'][-1]
+            blocked = self.show(payload)['tasks']['qa-live']['attempts'][-1]
             self.assertFalse(blocked['qa_cleanup_receipts'][-1]['launched'])
             self.assertEqual(blocked['latest_qa_replay_id'],
                              blocked['qa_cleanup_receipts'][-1]['replay_id'])
@@ -368,7 +370,7 @@ class QaLaunchTests(unittest.TestCase):
             failed_exit = self.launch(payload, driver, ['--preflight'],
                                       ['--live', '--exit-42'], ok=False)
             self.assertIn('exited with status 42', failed_exit)
-            recorded = self.call('show', payload)[
+            recorded = self.show(payload)[
                 'tasks']['qa-live']['attempts'][-1]['qa_cleanup_receipts'][-1]
             failure = json.loads(Path(recorded['path']).read_text())
             self.assertEqual(failure['harness_failures'][0]['stage'], 'exit')
@@ -379,7 +381,7 @@ class QaLaunchTests(unittest.TestCase):
             self.assertIn('timed out', self.launch(payload, driver, ['--preflight'],
                                                    ['--live', '--sleep'], timeout_s=1,
                                                    ok=False))
-            recorded = self.call('show', payload)[
+            recorded = self.show(payload)[
                 'tasks']['qa-live']['attempts'][-1]['qa_cleanup_receipts'][-1]
             self.assertEqual(json.loads(Path(recorded['path']).read_text())[
                 'harness_failures'][0]['stage'], 'timeout')
@@ -394,7 +396,7 @@ class QaLaunchTests(unittest.TestCase):
                                 required_env=['QA_TOKEN'], env={'QA_TOKEN': canary}, ok=False)
             self.assertIn('QA preflight failed with exit 3', error)
             self.assertNotIn(canary, error)
-            recorded = self.call('show', payload)[
+            recorded = self.show(payload)[
                 'tasks']['qa-live']['attempts'][-1]['qa_cleanup_receipts'][-1]
             self.assertNotIn(canary, Path(recorded['path']).read_text())
             # The wrapper-error path must not persist child output either: this driver writes
@@ -417,7 +419,7 @@ class QaLaunchTests(unittest.TestCase):
                                         ok=False)
             self.assertIn('owned-child wrapper failed with exit', wrapper_error)
             self.assertNotIn(wrapper_canary, wrapper_error)
-            recorded = self.call('show', payload)[
+            recorded = self.show(payload)[
                 'tasks']['qa-live']['attempts'][-1]['qa_cleanup_receipts'][-1]
             self.assertNotIn(wrapper_canary, Path(recorded['path']).read_text())
             self.assertNotIn(wrapper_canary, (Path(run['state_root']) / run['run_id']
@@ -445,7 +447,7 @@ class QaLaunchTests(unittest.TestCase):
                                   ['--live', '--owned', '--unrelated'],
                                   required_env=['QA_TOKEN'], env={'QA_TOKEN': 'secret-value-qa'},
                                   expected_owned=['child', 'scratch', 'probe-file'])
-            attempt = self.call('show', payload)['tasks']['qa-live']['attempts'][-1]
+            attempt = self.show(payload)['tasks']['qa-live']['attempts'][-1]
             self.assertEqual(receipt['commit'], attempt['base'])
             self.assertEqual(receipt['harness_failures'], [])
             self.assertEqual(receipt['replay_id'], attempt['latest_qa_replay_id'])
@@ -475,7 +477,7 @@ class QaLaunchTests(unittest.TestCase):
                                     env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
             try:
                 time.sleep(0.5)
-                self.call('show', payload)
+                self.show(payload)
                 slow.wait(timeout=60)
                 output, error = slow.stdout.read(), slow.stderr.read()
             finally:

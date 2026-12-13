@@ -73,6 +73,8 @@ PURPOSES = {
 TASK_PURPOSES = ('preparation', 'findings', 'implementation', 'acceptance')
 CLEANUP_OPERATIONS = ('worktree-remove', 'workspace-close', 'worker-release')
 SETTLED_BOUND_S = 300
+# Serialized stdout budget: callers read these bounded views, not transcripts.
+STDOUT_LIMIT = 4096
 GATE_CONTRACT = 2
 QA_CONTRACT = 1
 # An attempt in one of these states is processed; nothing about it is pending.
@@ -390,6 +392,36 @@ def atomic(path, value):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def read_snapshot(path):
+    """The record and its file identity from one read; writers replace the file atomically."""
+    with path.open('rb') as stream:
+        info = os.fstat(stream.fileno())
+        raw = stream.read()
+    return json.loads(raw), {'path': str(path), 'bytes': info.st_size,
+                             'mtime': datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
+                             'read_at': observed_at()}
+
+
+def stdout_size(value):
+    """Actual UTF-8 stdout size, final newline included."""
+    return len((json.dumps(value) + '\n').encode())
+
+
+def require_bounded(command, value):
+    require(stdout_size(value) <= STDOUT_LIMIT,
+            f'{command} exceeds {STDOUT_LIMIT} bytes; inspect with show --full')
+
+
+def bounded_receipt(command, receipt):
+    """An oversized receipt still names the committed status; its detail stays in the record."""
+    if stdout_size(receipt) <= STDOUT_LIMIT:
+        return receipt
+    return {'run_id': receipt.get('run_id'), 'command': command, 'status': receipt.get('status'),
+            'truncated': True,
+            'detail': f'receipt exceeds {STDOUT_LIMIT} bytes; the command was applied; '
+                      'inspect with show --full'}
 
 
 def file_sha256(path):
@@ -1377,13 +1409,8 @@ def is_aged(record, attempt):
     return age is not None and age > record.get('settled_bound_s', SETTLED_BOUND_S)
 
 
-def require_settled_processed(record, data, exclude=None):
-    """Refuse unrelated advancement while an attempt sat settled past the run's bound.
-
-    The command's own attempt is excluded, so draining an aged report or
-    reconciling an uncertain attempt never needs an acknowledgement. An explicit
-    reason is the only override; the caller journals it in the run evidence.
-    """
+def settled_settlements(record, exclude=None):
+    """Every aged, unprocessed settlement a checkpoint refusal would name."""
     bound = record.get('settled_bound_s', SETTLED_BOUND_S)
     stale = []
     for task_id, task in record['tasks'].items():
@@ -1394,8 +1421,20 @@ def require_settled_processed(record, data, exclude=None):
             if age is not None and age > bound and (task_id, attempt['id']) != exclude:
                 stale.append({'task': task_id, 'attempt': attempt['id'],
                               'status': attempt['status'], 'age_s': age})
+    return stale
+
+
+def require_settled_processed(record, data, exclude=None):
+    """Refuse unrelated advancement while an attempt sat settled past the run's bound.
+
+    The command's own attempt is excluded, so draining an aged report or
+    reconciling an uncertain attempt never needs an acknowledgement. An explicit
+    reason is the only override; the caller journals it in the run evidence.
+    """
+    stale = settled_settlements(record, exclude)
     if not stale:
         return None
+    bound = record.get('settled_bound_s', SETTLED_BOUND_S)
     named = ', '.join(f"{row['task']}/{row['attempt']} {row['status']} {row['age_s']}s" for row in stale)
     reason = data.get('acknowledgement')
     require(isinstance(reason, str) and reason.strip(),
@@ -1762,6 +1801,96 @@ def require_final_tree(record, stage):
         if (record.get('approved') or {}).get('qa'):
             require(any(seal['tree'] == final and seal['role'] == 'qa' for seal in seals),
                     'QA was selected; an accepted final-tree QA seal is required')
+
+
+def acceptance_gates(record):
+    """The reviewer/QA gates require_final_tree applies, listed only while they are open."""
+    if record.get('purpose', 'delivery') != 'delivery' or gate_contract(record) < GATE_CONTRACT:
+        return []
+    roles = ['reviewer']
+    if (record.get('approved') or {}).get('qa'):
+        roles.append('qa')
+    try:
+        tree, _ = final_tree(record)
+    except ValueError:
+        return [{'id': 'acceptance:' + role, 'status': 'integration branch missing'}
+                for role in roles]
+    seals = acceptance_seals(record)
+    open_gates = []
+    for role in roles:
+        if any(seal['tree'] == tree and seal['role'] == role for seal in seals):
+            continue
+        other = any(seal['role'] == role for seal in seals)
+        open_gates.append({'id': 'acceptance:' + role,
+                           'status': 'different tree' if other else 'missing'})
+    return open_gates
+
+
+def live_deploy_gates(record):
+    """The live-deploy gates record_ship_target and require_deploy_verified apply, while open."""
+    if record.get('completion_scope') != 'live-deploy':
+        return []
+    gates = []
+    publication = record.get('publication') or {}
+    branch = 'refs/heads/' + record['branch']
+    if not (publication.get('head') and publication.get('digest')):
+        gates.append({'id': 'deploy:publication', 'status': 'missing'})
+    elif ref_exists(record, branch) and git(record['repo'], 'rev-parse',
+                                           branch + '^{commit}') != publication['head']:
+        gates.append({'id': 'deploy:publication', 'status': 'stale'})
+    deploy = record.get('deploy') or {}
+    if (deploy.get('target') or {}).get('commit') and deploy.get('status') != 'verified':
+        gates.append({'id': 'deploy:target', 'status': deploy.get('status', 'unknown')})
+    return gates
+
+
+def summary_of(record, snapshot):
+    """Stage, actionable attempts with their paths, and every unresolved gate."""
+    attempts, jobs, gates = [], [], []
+    for task_id, task in record['tasks'].items():
+        if resolved_task(record, task_id):
+            continue
+        gates.append({'id': 'task:' + task_id, 'status': dependency_state(task)})
+        if task['attempts']:
+            attempt = task['attempts'][-1]
+            row = {'task': task_id, 'attempt': attempt['id'], 'report_path': attempt['report_path']}
+            paths = [entry['path'] for entry in attempt.get('runtime_receipts') or []]
+            if paths:
+                row['receipts'] = paths
+            attempts.append(row)
+    for job_id, job in (record.get('orca_jobs') or {}).items():
+        if resolved_job(job):
+            continue
+        gates.append({'id': 'orca:' + job_id, 'status': job_state(job)})
+        if job.get('report_path'):
+            jobs.append({'job': job_id, 'report_path': job['report_path']})
+    for operation_id, operation in (record.get('operations') or {}).items():
+        if operation['status'] != 'observed' and not operation.get('disposition'):
+            gates.append({'id': 'operation:' + operation_id, 'status': operation['status']})
+    for token_id, token in (record.get('continuations') or {}).items():
+        if token['status'] == 'pending':
+            gates.append({'id': 'continuation:' + token_id, 'status': 'pending'})
+    for row in settled_settlements(record):
+        gates.append({'id': 'settled:' + row['task'] + '/' + row['attempt'],
+                      'status': f"{row['status']} {row['age_s']}s"})
+    gates += acceptance_gates(record) + live_deploy_gates(record)
+    summary = {'run_id': record['run_id'], 'stage': record.get('stage', 'unknown'),
+               'snapshot': snapshot, 'attempts': attempts}
+    if jobs:
+        summary['jobs'] = jobs
+    summary['gates'] = gates
+    return summary
+
+
+def summary(data):
+    """A lock-free read of one atomically written snapshot; it creates no state."""
+    directory = state_root(data, create=False) / identifier(data['run_id'])
+    require(directory.is_dir() and not directory.is_symlink(), 'run missing or symlinked')
+    path = directory / 'run.json'
+    require(path.is_file() and not path.is_symlink(), 'run record missing or symlinked')
+    record, snapshot = read_snapshot(path)
+    require(record['schema'] == 1, 'unsupported state schema')
+    return summary_of(record, snapshot)
 
 
 def canonical_profile(role, value):
@@ -2454,6 +2583,30 @@ def pane_tail(binary, pane, lines, timeout):
     return {'tail': text[-4000:], 'tail_truncated': len(body) > lines or len(text) > 4000}
 
 
+def bounded_wait(receipt):
+    """A wait receipt keeps its identity fields; excerpts shrink to the serialized budget."""
+    if stdout_size(receipt) <= STDOUT_LIMIT:
+        return receipt
+    receipt = {**receipt, 'truncated': True}
+    if receipt.get('busy'):
+        # Command lines are operator-controlled; the PID still identifies the process.
+        receipt['busy'] = [{'pid': row['pid']} for row in receipt['busy']]
+    # Keep the newest bytes: the final lines carry the failure or last worker status.
+    for field in ('tail', 'tail_error'):
+        while receipt.get(field) and stdout_size(receipt) > STDOUT_LIMIT:
+            text = receipt[field]
+            keep = len(text) * 3 // 4
+            receipt[field] = text[len(text) - keep:]
+            receipt['tail_truncated'] = True
+    if stdout_size(receipt) > STDOUT_LIMIT:
+        receipt.pop('tail', None)
+        receipt.pop('tail_error', None)
+        receipt['tail_truncated'] = True
+    while receipt.get('busy') and stdout_size(receipt) > STDOUT_LIMIT:
+        receipt['busy'].pop()
+    return receipt
+
+
 def claim_wait(directory, data):
     """Record one wait against the attempt's budget under the writer lock; a third call is refused."""
     with (directory / 'writer.lock').open('a') as lock:
@@ -2525,11 +2678,62 @@ def wait(data):
             if lines:
                 receipt.update(pane_tail(binary, attempt['resource']['pane'], lines,
                                          min(read_budget, max(0.1, deadline + read_budget - time.monotonic()))))
-            return receipt
+            return bounded_wait(receipt)
         time.sleep(poll)
 
 
-def run_command(command, data):
+RECEIPT_STATUS = {'task': 'created', 'create': 'created', 'approve': 'approved', 'abandon': 'abandoned',
+                  'supersede': 'superseded', 'worktree-trust': 'trusted',
+                  'profile-bind': 'bound', 'reconcile': 'reconciled',
+                  'cleanup-check': 'checked', 'rebased': 'rebased', 'receipt': 'recorded'}
+
+
+def mutation_receipt(command, record, data):
+    """The entity one mutating command changed: its IDs and paths, not the run record."""
+    receipt = {'run_id': record['run_id'], 'command': command,
+               'status': RECEIPT_STATUS.get(command, 'applied')}
+    if command == 'create':
+        receipt.update(repo=record['repo'], common_dir=record['common_dir'],
+                       branch=record['branch'], baseline=record['baseline'])
+    task = record['tasks'].get(data.get('task')) if isinstance(data.get('task'), str) else None
+    if task is not None:
+        receipt['task'] = data['task']
+        if task['attempts']:
+            attempt = task['attempts'][-1]
+            receipt.update(attempt=attempt['id'], report_path=attempt['report_path'])
+            if attempt.get('runtime_receipts'):
+                receipt['receipt_path'] = attempt['runtime_receipts'][-1]['path']
+            if command not in RECEIPT_STATUS:
+                receipt['status'] = attempt['status']
+    elif command.startswith('orca-'):
+        job = record['orca_jobs'][data['job']]
+        receipt.update(job=data['job'], status=job_state(job))
+        if job.get('report_path'):
+            receipt['report_path'] = job['report_path']
+    elif command.startswith('operation-'):
+        receipt.update(operation=data['operation_id'],
+                       status=record['operations'][data['operation_id']]['status'])
+    elif command.startswith('continuation-'):
+        receipt.update(continuation=data['continuation_id'],
+                       status=record['continuations'][data['continuation_id']]['status'])
+    elif command == 'publication-check':
+        receipt.update(head=record['publication']['head'], status='checked')
+    elif command.startswith('deploy-'):
+        deploy = record.get('deploy') or {}
+        receipt['status'] = deploy.get('status', 'applied')
+        if (deploy.get('target') or {}).get('commit'):
+            receipt['commit'] = deploy['target']['commit']
+    elif command == 'tracker-close':
+        closure = record['tracker_close']
+        receipt.update(issues=closure['issues'], status=closure['status'])
+    if command == 'checkpoint':
+        receipt['status'] = record['stage']
+    if command == 'receipt':
+        receipt.update(group=data['group'], phase=data['phase'])
+    return receipt
+
+
+def run_command(command, data, full=False):
     directory = state_root(data) / identifier(data['run_id'])
     require(directory.is_dir() and not directory.is_symlink(), 'run missing or symlinked')
     with (directory / 'writer.lock').open('a') as lock:
@@ -2537,10 +2741,10 @@ def run_command(command, data):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError('another orchestrator is mutating this run') from None
-        record = json.loads((directory / 'run.json').read_text())
+        record, snapshot = read_snapshot(directory / 'run.json')
         require(record['schema'] == 1, 'unsupported state schema')
         if command == 'show':
-            return record
+            return record if full else summary_of(record, snapshot)
         if command == 'approve':
             approved = data['approved']
             require(isinstance(approved, dict) and
@@ -2715,22 +2919,34 @@ def run_command(command, data):
         else:
             update_task(command, data, record, directory)
         atomic(directory / 'run.json', record)
-        return record
+        return record if full else mutation_receipt(command, record, data)
 
 
 def main():
     data = json.load(sys.stdin)
     command = sys.argv[1]
+    full = '--full' in sys.argv[2:]
     if command == 'orca-settle':
         command = 'orca-report'
     standalone = {'select': select, 'select-host': select_hosts, 'profiles': profiles, 'wait': wait,
                   'herdr-project-roles': herdr_project_roles, 'validate-report': validate_report_command,
                   'create': create, 'migrate-orca': migrate_orca, 'orca-task': orca_task,
-                  'qa-preflight': lambda payload: {'ok': True, **qa_preflight(payload)}}
+                  'qa-preflight': lambda payload: {'ok': True, **qa_preflight(payload)},
+                  'summary': summary}
     if command == 'qa-launch':
         result = qa_launch(data)
+    elif command in standalone:
+        result = standalone[command](data)
+        if command == 'create' and not full:
+            result = bounded_receipt(command, mutation_receipt(command, result, data))
     else:
-        result = standalone[command](data) if command in standalone else run_command(command, data)
+        result = run_command(command, data, full)
+        # A dry run is the publication-check's own answer, not a mutation receipt.
+        if command != 'show' and not full and not (command == 'publication-check'
+                                                   and data.get('dry_run') is True):
+            result = bounded_receipt(command, result)
+    if command == 'summary' or (command == 'show' and not full):
+        require_bounded(command, result)
     print(json.dumps(result))
 
 

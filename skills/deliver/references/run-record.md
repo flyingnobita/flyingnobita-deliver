@@ -38,7 +38,9 @@ workspace-close, run-create, task-create, worker-release and
 opencode-session-create. Each needs a unique `operation_id` and exact `target` object. A successful write is required
 before mutation; `operation-result` records its observed result. Other native
 mutations use the selected adapter's durable request identity and saved evidence.
-`show` inspects state, and `checkpoint` records revalidated stage/caller evidence.
+`show` inspects state — a compact view by default, the whole record with
+`show --full` — and `summary` reads that view without the writer lock.
+`checkpoint` records revalidated stage/caller evidence.
 None of these commands performs or authorizes a native host action itself.
 
 New Orca records default to contract 2: see [the Orca contract](orca-contract.md)
