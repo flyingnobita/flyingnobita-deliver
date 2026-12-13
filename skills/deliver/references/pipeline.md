@@ -25,6 +25,22 @@ Done when the worker can identify its shared interfaces, escalation boundary
 and verification commands from the packet's focused pointers without exploring
 the entire plan again. Answer plan-settled ownership questions in the packet.
 
+### Approval and verification gates
+
+For each added or changed approval or verification gate, check that the plan
+names an allowed operation and a nearby denied operation at the same public
+seam. State the expected permission or refusal, the reason for it, and the
+product behavior the new test's red must exercise. Before review, verify both
+outcomes and require each behavioral test to fail at its own assertion on the
+base and pass at the tip. Use the existing red-check and test receipt rules;
+an allowed case that already passes on the base can be a plan-backed guard.
+
+For example, at the live-deploy gates, verify the allowed publication,
+landing, and completion paths. In separate cases, use an actual Git commit
+with a closing issue reference, supply a different landed revision, and try
+to change a live-deploy run to code-only before completing it. Confirm that
+each operation is refused for its stated reason.
+
 ## Result block
 
 Every role's submission, and every handoff that renders one, ends with a result

@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-13, 2026 - 02:13 PM +08 - Require allowed and denied cases for changed approval and verification gates and verify both before review (DLV-62 #75).
+
 - Dec-13, 2026 - 02:13 PM +08 - Project safe Herdr process identity fields before capturing diagnostics and refuse unresolved worker ownership (DLV-60 #73).
 
 - Dec-13, 2026 - 11:04 AM +08 - Pin the regression workflow to Node 24 releases of the checkout and Python setup actions.
