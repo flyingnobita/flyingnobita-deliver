@@ -25,6 +25,9 @@ Write the brief in the conversation, at most a screen:
 - **Completion**: `code-only` or `live-deploy`; a live deploy holds tracker
   closure and `complete` until the merged target revision's deployment is
   verified.
+  When the repo's instructions name a deployment the merge does not perform
+  (a separate host checkout, a deploy task), this is an open decision for the
+  grilling round: never default it to `code-only`.
 - **Acceptance**: observable checks that prove it done.
 - **Preview**: what is activated locally before the ship stage and how its state is restored, or that the user declined one.
 - **Open decisions**: what the grilling round must settle.

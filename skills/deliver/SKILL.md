@@ -84,7 +84,7 @@ Done when the workspace is ready, recorded as reused or created, and the baselin
 
 Load `grilling` (or `mattpocock-grilling` if installed with the prefix) and grill the user on every open decision the brief leaves, at the depth intake set: for gaps-only depth, tell it to ask only what is missing or contradicted. For human steps or ticket graphs, read [references/scheduling.md](references/scheduling.md) and add its unresolved scheduling decisions. Add the setup questions, the local preview offer (what it would activate, the command, the state it replaces, and how that state is restored), and the QA offer (target host or environment, or skip) to its rounds.
 
-Direct repo: also load `domain-modeling` (or `mattpocock-domain-modeling`), so glossary terms and ADRs are written as decisions settle. Upstream repo: write no domain docs.
+Direct repo: also load `domain-modeling` (or `mattpocock-domain-modeling`), so glossary terms and ADRs are written as decisions settle. Leave them uncommitted until `approve` (step 4): a commit before then moves the branch past the planner's attempt base, and `verify` refuses the plan with a commit mismatch. Upstream repo: write no domain docs.
 
 Done when every open decision is settled and the user has confirmed the brief.
 
