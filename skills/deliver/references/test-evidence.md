@@ -77,8 +77,10 @@ private run directory. A run created with `receipt_contract` 1 accepts only
 receipts that command recorded; never write a receipt by hand, because its
 exit status is a claim nobody observed. The runtime refuses a behavioral or
 bootstrap group that passes on the base, and any group that fails at the tip.
-It cannot tell an assertion failure from another error, so read the command's
-output and reject a red caused by an import error or a missing fixture. Each
+It cannot tell an assertion failure from another error, so read the receipt's
+`failure_excerpt` (up to 12 error lines from a failing run, 200 characters each,
+colour codes removed) and reject a red caused by an import error or a missing
+fixture. Quote that excerpt as the red proof instead of rerunning the command. Each
 receipt has:
 
 ```json

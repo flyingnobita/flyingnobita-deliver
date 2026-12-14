@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-14, 2026 - 09:43 AM +08 - Runtime receipts keep up to 12 error lines from a failing run, so the red proof is quoted from the receipt instead of rerun by hand.
+
 - Dec-14, 2026 - 09:43 AM +08 - Ask code-only or live-deploy at grilling when a merge does not deploy, and keep grilling-stage domain docs uncommitted until plan approval.
 
 - Dec-13, 2026 - 02:13 PM +08 - Require allowed and denied cases for changed approval and verification gates and verify both before review (DLV-62 #75).
