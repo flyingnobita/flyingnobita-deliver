@@ -464,6 +464,50 @@ class DeployGateTests(unittest.TestCase):
             self.assertEqual(self.call_runtime('deploy-verify', {
                 **run_a, 'commit': merged_a, 'evidence': 'retry a'}, env)['status'], 'verified')
 
+    def test_closure_revalidates_recorded_probes_without_reexecuting_live_probes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, state_root, _, _, env = self.setup_configured_repo(root)
+            probe_log = root / 'probe-invocations.log'
+            probe_bin = root / 'bin/probe'
+            probe_bin.write_text(
+                f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{probe_log}"\nexit 0\n'
+            )
+            probe_bin.chmod(0o755)
+            run, merged = self.ship_branch_change(
+                repo, state_root, 'deliver-probes', root / 'wp', 'app.txt', 'v1\n', 85, env)
+            self.call_runtime('deploy-approve', {
+                **run, 'commit': merged, 'evidence': 'approve'}, env)
+            dep = self.run_cli(DEPLOY_CLI, 'deploy', {
+                'checkout': str(repo), 'target_commit': merged}, env)
+            self.assertEqual(dep.returncode, 0, dep.stderr)
+            self.assertEqual(probe_log.read_text().splitlines(), ['web', 'worker'])
+
+            # Denied: closure rejects failed recorded probes in receipt.json without re-running probe_bin.
+            receipt_path = Path(env['XDG_STATE_HOME']) / 'flyingnobita-deliver/deploy/local__demo/receipt.json'
+            saved_receipt = receipt_path.read_text()
+            tampered = json.loads(saved_receipt)
+            tampered['services']['web']['probes'][0]['exit_code'] = 1
+            receipt_path.write_text(json.dumps(tampered))
+            receipt_path.chmod(0o600)
+            self.assertIn('drifted', self.call_runtime('deploy-verify', {
+                **run, 'commit': merged, 'evidence': 'tampered probe'}, env, ok=False).lower())
+            self.assertEqual(probe_log.read_text().splitlines(), ['web', 'worker'])
+            receipt_path.write_text(saved_receipt)
+            receipt_path.chmod(0o600)
+
+            # Closure gates re-check recorded probes + live container/image IDs without re-running probe_bin.
+            self.assertEqual(self.call_runtime('deploy-verify', {
+                **run, 'commit': merged, 'evidence': 'verify'}, env)['status'], 'verified')
+            self.call_runtime('tracker-close', {
+                **run, 'issues': [85], 'evidence': 'closing'}, env)
+            self.call_runtime('tracker-close', {
+                **run, 'issues': [85], 'evidence': 'read back', 'read_back': '#85 closed'}, env)
+            completed = self.call_runtime('checkpoint', {
+                **run, 'stage': 'complete', 'host': HOST, 'evidence': 'done'}, env, full=True)
+            self.assertEqual(completed['stage'], 'complete')
+            self.assertEqual(probe_log.read_text().splitlines(), ['web', 'worker'])
+
 
 if __name__ == '__main__':
     unittest.main()

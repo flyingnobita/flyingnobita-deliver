@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-14, 2026 - 07:25 PM +08 - Isolate unrelated malformed/wrong-mode stack state dirs in `_persisted_registry_entries()` (#86), remove redundant in-lock `resolve_stack()` in `deploy()` (#87), document and test recorded-probe closure validation (#85), and deduplicate `qa-guard`/`qa-process` runs in `.github/workflows/tests.yml` (#88).
+
 - Dec-14, 2026 - 06:05 PM +08 - Pass `--force-recreate` in `deliver-deploy.py` rollout `up -d --no-build --pull never` so Docker Compose recreates running containers when BuildKit produces a new OCI image ID with an unchanged config digest (DLV-67 #82).
 
 - Dec-14, 2026 - 03:55 PM +08 - Enforce cross-repo `(host, project_name)` and checkout alias uniqueness via `registry.lock` and current-state `registration.json`, compare all registration fields on `config_path` / host config collisions, unify `receipt_data` construction in `deliver-deploy.py`, and clarify Compose-only `deploy` scope in `configuration.md` (DLV-67 #82).
