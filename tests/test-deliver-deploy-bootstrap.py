@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -686,65 +687,60 @@ class DeliverDeployBootstrapTests(unittest.TestCase):
             self.run_deploy('deploy', {'checkout': str(repo), 'target_commit': c1}, env)
 
             deploy_dir = state_home / 'flyingnobita-deliver/deploy'
-            # Unrelated subdir with malformed JSON.
+            # Unrelated subdir with malformed JSON, non-object JSON, wrong permissions, plus a valid unrelated entry.
             broken = deploy_dir / 'local__broken'
             broken.mkdir(mode=0o700)
             (broken / 'registration.json').write_text('{not-json')
             (broken / 'registration.json').chmod(0o600)
 
-            # Unrelated subdir with wrong directory and file permissions.
+            non_obj = deploy_dir / 'local__nonobj'
+            non_obj.mkdir(mode=0o700)
+            (non_obj / 'registration.json').write_text('[]')
+            (non_obj / 'registration.json').chmod(0o600)
+
             wrong_mode = deploy_dir / 'local__wrongmode'
             wrong_mode.mkdir(mode=0o755)
             wrong_mode.chmod(0o755)
             (wrong_mode / 'receipt.json').write_text('{}')
             (wrong_mode / 'receipt.json').chmod(0o644)
 
+            valid_other = deploy_dir / 'local__validother'
+            valid_other.mkdir(mode=0o700)
+            valid_reg = {
+                'schema': 1,
+                'host': 'local',
+                'stack': 'validother',
+                'checkout': str(root / 'other-checkout'),
+                'project_name': 'other-project',
+            }
+            (valid_other / 'registration.json').write_text(json.dumps(valid_reg))
+            (valid_other / 'registration.json').chmod(0o600)
+
             # Independent stack local/demo still succeeds for lookup, reuse deploy, and verify_locked_state.
             self.assertTrue(self.run_deploy('lookup', {'checkout': str(repo)}, env)['registered'])
             self.assertTrue(self.run_deploy('deploy', {'checkout': str(repo), 'target_commit': c1}, env)['reused'])
-            prev_env = {k: os.environ.get(k) for k in env}
-            os.environ.update(env)
-            try:
+            with mock.patch.dict(os.environ, env):
                 entry = deliver_deploy.resolve_stack(str(repo))
                 verified = deliver_deploy.verify_locked_state(entry)
-            finally:
-                for k, v in prev_env.items():
-                    if v is None:
-                        os.environ.pop(k, None)
-                    else:
-                        os.environ[k] = v
             self.assertEqual(verified['receipt']['actual_source'], c1)
 
-            # Corrupting local/demo's own state dir still fails closed.
+            # Corrupting local/demo's own state dir (permissions or non-object JSON) fails closed.
             own_reg = deploy_dir / 'local__demo/registration.json'
             own_reg.chmod(0o644)
             self.assertIn('0600', self.run_deploy('lookup', {'checkout': str(repo)}, env, ok=False).lower())
+            own_reg.chmod(0o600)
+            own_reg.write_text('[]')
+            self.assertIn('json object', self.run_deploy('lookup', {'checkout': str(repo)}, env, ok=False).lower())
 
-    def test_deploy_resolves_stack_once_under_registry_lock(self):
+    def test_deploy_resolves_stack_once_before_registry_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo, _, _, _, _, _, c1, env = self.setup_stack(root)
-            orig_resolve = deliver_deploy.resolve_stack
-            calls = []
-
-            def counting_resolve(*args, **kwargs):
-                calls.append((args, kwargs))
-                return orig_resolve(*args, **kwargs)
-
-            prev_env = {k: os.environ.get(k) for k in env}
-            os.environ.update(env)
-            deliver_deploy.resolve_stack = counting_resolve
-            try:
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.object(deliver_deploy, 'resolve_stack', wraps=deliver_deploy.resolve_stack) as spy:
                 res = deliver_deploy.deploy({'checkout': str(repo), 'target_commit': c1})
-            finally:
-                deliver_deploy.resolve_stack = orig_resolve
-                for k, v in prev_env.items():
-                    if v is None:
-                        os.environ.pop(k, None)
-                    else:
-                        os.environ[k] = v
             self.assertEqual(res['actual_source'], c1)
-            self.assertEqual(len(calls), 1, f'expected single resolve_stack call, got {len(calls)}')
+            self.assertEqual(spy.call_count, 1, f'expected single resolve_stack call, got {spy.call_count}')
 
 
 if __name__ == '__main__':

@@ -483,6 +483,19 @@ class DeployGateTests(unittest.TestCase):
             self.assertEqual(dep.returncode, 0, dep.stderr)
             self.assertEqual(probe_log.read_text().splitlines(), ['web', 'worker'])
 
+            # Denied: closure rejects failed recorded probes in receipt.json without re-running probe_bin.
+            receipt_path = Path(env['XDG_STATE_HOME']) / 'flyingnobita-deliver/deploy/local__demo/receipt.json'
+            saved_receipt = receipt_path.read_text()
+            tampered = json.loads(saved_receipt)
+            tampered['services']['web']['probes'][0]['exit_code'] = 1
+            receipt_path.write_text(json.dumps(tampered))
+            receipt_path.chmod(0o600)
+            self.assertIn('drifted', self.call_runtime('deploy-verify', {
+                **run, 'commit': merged, 'evidence': 'tampered probe'}, env, ok=False).lower())
+            self.assertEqual(probe_log.read_text().splitlines(), ['web', 'worker'])
+            receipt_path.write_text(saved_receipt)
+            receipt_path.chmod(0o600)
+
             # Closure gates re-check recorded probes + live container/image IDs without re-running probe_bin.
             self.assertEqual(self.call_runtime('deploy-verify', {
                 **run, 'commit': merged, 'evidence': 'verify'}, env)['status'], 'verified')

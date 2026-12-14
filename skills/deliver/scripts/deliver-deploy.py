@@ -428,6 +428,8 @@ def _read_persisted_subdir(subdir):
         path = subdir / filename
         if path.exists():
             data, _ = read_private_json(path)
+            require(isinstance(data, dict),
+                    f'persisted {filename} in {subdir.name} must be a JSON object')
             records.append((filename, data))
     if not records:
         return None
@@ -445,7 +447,7 @@ def _read_persisted_subdir(subdir):
     canonical_checkout = str(Path(checkout).expanduser().resolve())
     for filename, rec in records[1:]:
         require(rec.get('host') == host and rec.get('stack') == stack
-                and isinstance(rec.get('checkout'), str)
+                and isinstance(rec.get('checkout'), str) and rec.get('checkout').strip()
                 and str(Path(rec['checkout']).expanduser().resolve()) == canonical_checkout
                 and rec.get('project_name') == project_name,
                 f'inconsistent persisted {filename} vs {anchor_name} in {subdir.name}')
@@ -465,10 +467,12 @@ def _persisted_registry_entries(target_dirs=None):
     target_set = set(target_dirs or ())
     persisted = []
     for subdir in sorted(deploy_dir.iterdir()):
-        if not subdir.is_dir() or subdir.is_symlink() or '__' not in subdir.name:
+        if '__' not in subdir.name:
             continue
         if subdir.name in target_set:
             rec = _read_persisted_subdir(subdir)
+        elif not subdir.is_dir() or subdir.is_symlink():
+            continue
         else:
             try:
                 rec = _read_persisted_subdir(subdir)
