@@ -89,8 +89,12 @@ registry (`$XDG_CONFIG_HOME/flyingnobita-deliver/deploy.toml` /
 - `checkout`: canonical checkout path on the host (defaults to the repo root when
   declared inside `docs/agents/delivery.toml`; required in an external host
   registry).
-- `compose_file` and `project_name`: Compose file path and `--project-name`
-  (required for coordinated Compose rollouts).
+- `compose_file` and `project_name`: Compose file path and `--project-name`.
+  Coordinated `deliver-deploy.py deploy` currently supports Compose stacks
+  only (`compose_file` and `project_name` are required for `deploy`); `lookup`
+  returns `kind: "compose"` when `compose_file` is present and
+  `kind: "non-compose"` when omitted, while `non-compose` and unconfigured
+  checkouts keep existing behavior.
 - `required_services` (or `services`): non-empty list of unique service names
   that must all be built, running, and probed for the revision.
 - `command`: optional explicit command argv (defaults to `docker compose --file
@@ -105,10 +109,12 @@ registry (`$XDG_CONFIG_HOME/flyingnobita-deliver/deploy.toml` /
 `deliver-deploy.py` and `deliver-runtime.py` resolve this config and the common
 state root (`$XDG_STATE_HOME/flyingnobita-deliver/deploy/<host>__<stack>`,
 fallback `~/.local/state/...`) identically, reject checkout aliases and
-duplicate `(host, project_name)` entries, refuse alternate state-root or
-per-call overrides, and fail closed if a registered command or probe binary is
-missing or unexecutable. Repos without `[deploy]` remain unconfigured and keep
-exact-target `deploy-verify`.
+duplicate `(host, project_name)` entries across both in-memory configs and
+current-state host registrations under `registry.lock`, enforce full-field
+consistency across `config_path` / host config / repo config collisions, refuse
+alternate state-root or per-call overrides, and fail closed if a registered
+command or probe binary is missing or unexecutable. Repos without `[deploy]`
+remain unconfigured and keep exact-target `deploy-verify`.
 
 ### Changing a Herdr harness
 
