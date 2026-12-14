@@ -147,13 +147,31 @@ code-only. A `live-deploy` run adds:
   later destination advance never retargets the record; a retry with the same
   target keeps an already verified deployment.
 - deployment evidence tied to that target. `deploy-approve` records the user's
-  deploy authorization and `deploy-verify` records green
-  `{command, exit_code: 0, commit}` checks for the target commit. `tracker-close`
-  and the `complete` checkpoint refuse a pending, approved-but-unverified,
-  mismatched or stale target (the run branch moved). `tracker-close` first
-  records the authorized write, then reports `status: closed` only with the
-  observed tracker `read_back`. None of these commands deploys, publishes or
-  writes to the tracker.
+  deploy authorization and, when `[deploy]` is configured for the landed
+  revision, pins `host`, `stack`, `checkout`, `command`, and `required_services`
+  onto `deploy.approval` plus optional `batch_authorization: {actual_commit,
+  evidence}` (requiring `actual_commit` to descend from `deploy.target.commit` on
+  `destination_ref`, while keeping `deploy.target.commit` unchanged). For
+  unconfigured repos without `[deploy]`, `deploy-verify` keeps the exact-target
+  path (`checks` with `{command, exit_code: 0, commit}` matching
+  `deploy.target.commit`, no `receipt.json`, `batch_authorization` refused). For
+  configured stacks, `deploy-verify` acquires the `(host, stack)` lock via
+  `deliver-deploy.py`, verifies the host's private `0600` non-symlink
+  `receipt.json` under `$XDG_STATE_HOME/flyingnobita-deliver/deploy/<host>__<stack>/`,
+  re-inspects live container IDs, image IDs, and checkout `HEAD` under lock,
+  rejects missing/interrupted (`intent.json`)/partial/foreign/drifted receipts
+  and caller service downgrades, and for batched rollouts
+  (`receipt.actual_source != deploy.target.commit`) requires matching
+  `batch_authorization`, ancestry on the destination ref, proven per-service
+  coverage at `actual_source` for every pinned service, and passing target
+  `checks` for `deploy.target.commit`. Same-request retries are idempotent.
+  `tracker-close` and `checkpoint` `stage: "complete"` re-check live evidence
+  under lock through `require_deploy_verified` and refuse post-verify drift
+  (advanced checkout `HEAD`, stopped or replaced containers, or receipt
+  overwrite). `tracker-close` first records the authorized write, then reports
+  `status: closed` only with the observed tracker `read_back`. None of these
+  runtime commands deploys, publishes or writes to the tracker itself;
+  `deliver-deploy.py` owns host rollout execution and `receipt.json` writes.
 
 ## Continuations
 

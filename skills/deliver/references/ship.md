@@ -91,13 +91,24 @@ writes to the tracker.
    that record. A retry with the same target keeps an already verified
    deployment.
 3. On the user's deploy authorization, run `deploy-approve` with the target
-   commit and the user's evidence. Deploy, then run `deploy-verify` with green
-   `{command, exit_code: 0, commit}` checks for that exact target.
+   commit and the user's evidence (and optional `batch_authorization:
+   {actual_commit, evidence}` for an approved batch while keeping
+   `deploy.target.commit` unchanged). For configured stacks, run
+   `deliver-deploy.py deploy` (which holds the `(host, stack)` lock through
+   checkout sync, build, pre-restart effective-user input check, `intent.json`
+   image binding, `up -d --no-build --pull never`, live container inspection,
+   probes, and atomic `receipt.json`), or `--reconcile-only` to recover an
+   interrupted `intent.json`. Then run `deploy-verify` for that exact target:
+   configured stacks verify the host's private `receipt.json` and live state
+   under lock (plus target `checks` for batched requests); unconfigured repos
+   preserve exact-target `{command, exit_code: 0, commit}` checks.
 4. Run `tracker-close` with the ticket numbers and evidence: it refuses an
-   unauthorized, unverified, mismatched or stale target and records the
-   authorized write. Write the tracker closure, read it back, and call
-   `tracker-close` again with `read_back`; only that records `status: closed`.
-5. Run `checkpoint` `stage: "complete"`; it shares the verified-target gate.
+   unauthorized, unverified, mismatched, stale, or post-verify drifted target and
+   records the authorized write. Write the tracker closure, read it back, and
+   call `tracker-close` again with `read_back`; only that records
+   `status: closed`.
+5. Run `checkpoint` `stage: "complete"`; it shares the verified-target and live
+   drift gate.
 
 ## Landing after the default branch moved
 
