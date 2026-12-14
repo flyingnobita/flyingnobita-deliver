@@ -96,7 +96,7 @@ writes to the tracker.
    `deploy.target.commit` unchanged). For configured stacks, run
    `deliver-deploy.py deploy` (which holds the `(host, stack)` lock through
    checkout sync, build, pre-restart effective-user input check, `intent.json`
-   image binding, `up -d --no-build --pull never`, live container inspection,
+   image binding, `up -d --no-build --pull never --force-recreate`, live container inspection,
    probes, and atomic `receipt.json`), or `--reconcile-only` to recover an
    interrupted `intent.json`. Then run `deploy-verify` for that exact target:
    configured stacks verify the host's private `receipt.json` and live state
