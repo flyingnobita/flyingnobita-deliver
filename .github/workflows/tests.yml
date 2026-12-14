@@ -28,3 +28,17 @@ jobs:
         run: python3 tests/test-deliver-runtime.py -v
       - name: deliver-orca-preflight
         run: python3 tests/test-deliver-orca-preflight.py -v
+      - name: deliver-qa-guard
+        run: python3 tests/test-deliver-qa-guard.py -v
+      - name: deliver-qa-process
+        run: python3 tests/test-deliver-qa-process.py -v
+      - name: deliver-deploy-bootstrap
+        run: python3 tests/test-deliver-deploy-bootstrap.py -v
+      - name: deliver-deploy
+        run: python3 tests/test-deliver-deploy.py -v
+      - name: deliver-deploy-guard
+        run: python3 tests/test-deliver-deploy-guard.py -v
+      - name: ruff
+        run: |
+          python3 -m pip install --quiet ruff
+          ruff check --select E4,E7,E9,F skills tests
