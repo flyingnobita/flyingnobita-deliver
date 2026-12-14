@@ -23,3 +23,9 @@ The companion skill for reviewing and repairing an existing branch.
 
 **Retro**:
 The companion skill for examining a delivery run and identifying improvements.
+
+**Approved deployment target**:
+The source revision authorized for a delivery's rollout.
+
+**Deployment receipt**:
+Evidence of a rollout for a host and stack, recording the approved target and each covered service's built revision, running artifact, and successful probes.
