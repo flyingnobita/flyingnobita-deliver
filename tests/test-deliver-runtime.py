@@ -1550,13 +1550,30 @@ class RuntimeTests(unittest.TestCase):
             receipt = json.loads(Path(entry['path']).read_text())
             self.assertEqual(receipt['subject_commit'], report['test_evidence'][0]['subject_commit'])
             self.assertEqual(receipt['producer'], 'deliver-runtime receipt')
+            self.assertEqual(receipt['failure_excerpt'], [])
             # A behavioral group that passes on the base, or fails at the tip, gets no receipt.
             self.assertIn('must pass', self.runtime_receipt(payload, 'after', ['false'], ok=False))
             self.runtime_receipt(payload, 'before', ['true'], ok=False)
             self.runtime_receipt(payload, 'after', ['true'])
+            self.assertNotIn('failure_excerpt', json.loads(Path(self.show(payload)['tasks']['build']['attempts'][-1]
+                                                                ['runtime_receipts'][-1]['path']).read_text()))
             self.call('receipt', {**payload, 'group': 'missing', 'phase': 'after', 'command': ['true']}, ok=False)
             self.call('receipt', {**payload, 'group': 'feature', 'phase': 'after', 'command': 'true'}, ok=False)
             self.assertEqual(self.git(root / 'repo', 'worktree', 'list').count('\n'), 1)
+
+    def test_failing_receipt_keeps_a_bounded_excerpt_of_its_error_lines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            payload, report = self.provenance_fixture(Path(directory))
+            self.call('report', {**payload, 'report': report})
+            script = ('printf "noise\\n\\033[31mTestingLibraryElementError: Unable to find region\\033[0m\\n"; '
+                      'for i in $(seq 40); do echo "AssertionError: line $i $(printf x%.0s $(seq 300))"; done; exit 1')
+            self.runtime_receipt(payload, 'before', ['sh', '-c', script])
+            entry = self.show(payload)['tasks']['build']['attempts'][-1]['runtime_receipts'][-1]
+            excerpt = json.loads(Path(entry['path']).read_text())['failure_excerpt']
+            self.assertEqual(excerpt[0], 'TestingLibraryElementError: Unable to find region')
+            self.assertEqual(len(excerpt), 12)
+            self.assertTrue(all(len(line) <= 200 for line in excerpt))
+            self.assertNotIn('failure_excerpt', entry)
 
     def test_guards_and_bootstrap_absence_are_explicit_exceptions(self):
         for kind, classification, rc in [('guard', 'passed', 0), ('bootstrap', 'bootstrap-absence', 1)]:

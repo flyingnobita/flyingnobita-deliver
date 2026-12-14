@@ -817,6 +817,16 @@ def test_results(record, task, attempt, report, data):
 FAILURE_CLASSES = {'behavioral': 'assertion-failure', 'bootstrap': 'bootstrap-absence'}
 
 
+FAILURE_LINE = re.compile(r'error|fail|assert|expected|unable|cannot|not found|traceback', re.I)
+ANSI_ESCAPE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+
+
+def failure_excerpt(output):
+    # The red proof needs the failing line; the full log stays out of the private record.
+    lines = (ANSI_ESCAPE.sub('', line).strip() for line in output.decode('utf-8', 'replace').splitlines())
+    return [line[:200] for line in lines if FAILURE_LINE.search(line)][:12]
+
+
 def record_receipt(record, task, attempt, data, directory):
     """Run one test-group command at its phase commit and write the receipt itself.
 
@@ -878,6 +888,8 @@ def record_receipt(record, task, attempt, data, directory):
                'tests': group['tests'], 'command': command, 'returncode': rc,
                'classification': classification, 'producer': 'deliver-runtime receipt',
                'output_sha256': hashlib.sha256(output).hexdigest(), 'at': observed_at()}
+    if rc != 0:
+        receipt['failure_excerpt'] = failure_excerpt(output)
     receipts = directory / 'receipts'
     receipts.mkdir(mode=0o700, exist_ok=True)
     path = receipts / f'{data["task"]}-{attempt["id"]}-{group["id"]}-{phase}.json'
