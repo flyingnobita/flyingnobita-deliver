@@ -203,7 +203,7 @@ class DeliverDeployBootstrapTests(unittest.TestCase):
         probe_bin.write_text(PROBE_SCRIPT)
         probe_bin.chmod(0o755)
 
-        subprocess.run(['git', 'init', '--bare', '-q', str(origin)], check=True)
+        subprocess.run(['git', 'init', '--bare', '-b', 'main', '-q', str(origin)], check=True)
         repo.mkdir()
         self.git(repo, 'init', '-q', '-b', 'main')
         self.git(repo, 'config', 'user.name', 'Fixture')
