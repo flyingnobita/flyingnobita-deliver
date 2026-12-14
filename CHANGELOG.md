@@ -1,5 +1,11 @@
 # Changes
 
+- Dec-14, 2026 - 06:05 PM +08 - Pass `--force-recreate` in `deliver-deploy.py` rollout `up -d --no-build --pull never` so Docker Compose recreates running containers when BuildKit produces a new OCI image ID with an unchanged config digest (DLV-67 #82).
+
+- Dec-14, 2026 - 03:55 PM +08 - Enforce cross-repo `(host, project_name)` and checkout alias uniqueness via `registry.lock` and current-state `registration.json`, compare all registration fields on `config_path` / host config collisions, unify `receipt_data` construction in `deliver-deploy.py`, and clarify Compose-only `deploy` scope in `configuration.md` (DLV-67 #82).
+
+- Dec-14, 2026 - 03:45 PM +08 - Coordinate host-side Compose deployments under a per-host/stack lock with `deliver-deploy.py`: record `intent.json` image bindings before container recreation, run pre-restart effective-user readability checks, recover interrupted rollouts, reuse matching live services on concurrent requests, pin registration and `required_services` at `deploy-approve`, verify private `receipt.json` and live container/`HEAD` state (with explicit `batch_authorization` coverage) in `deploy-verify`, reject post-verify drift on `tracker-close`/`complete`, and preserve unconfigured exact-target verification (DLV-67 #82).
+
 - Dec-14, 2026 - 09:43 AM +08 - Runtime receipts keep up to 12 error lines from a failing run, so the red proof is quoted from the receipt instead of rerun by hand.
 
 - Dec-14, 2026 - 09:43 AM +08 - Ask code-only or live-deploy at grilling when a merge does not deploy, and keep grilling-stage domain docs uncommitted until plan approval.

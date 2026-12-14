@@ -3,6 +3,8 @@
 import ast
 import fcntl
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -1689,6 +1691,38 @@ def require_target_current(record):
     return target
 
 
+_DEPLOY_MODULE = None
+
+
+def _load_deploy_module():
+    global _DEPLOY_MODULE
+    if _DEPLOY_MODULE is None:
+        path = Path(__file__).with_name('deliver-deploy.py')
+        require(path.is_file(), 'deliver-deploy.py helper is missing')
+        loader = importlib.machinery.SourceFileLoader('deliver_deploy', str(path))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        _DEPLOY_MODULE = module
+    return _DEPLOY_MODULE
+
+
+def _resolve_pinned_deploy(record, commit, host=None, stack=None):
+    deploy_mod = _load_deploy_module()
+    return deploy_mod.resolve_stack(
+        record['repo'], host=host, stack=stack, revision=commit, check_bins=True)
+
+
+def _validate_target_checks(checks, target_commit):
+    require(isinstance(checks, list) and checks and all(
+        isinstance(check, dict) and isinstance(check.get('command'), list) and check['command']
+        and all(isinstance(arg, str) and arg for arg in check['command'])
+        and check.get('exit_code') == 0 and check.get('commit') == target_commit
+        for check in checks),
+            'deploy verification needs successful checks: a list of '
+            '{command: [argv strings], exit_code: 0, commit} for the recorded target')
+
+
 def require_deploy_verified(record):
     deploy = record.get('deploy') or {}
     status = deploy.get('status')
@@ -1699,12 +1733,58 @@ def require_deploy_verified(record):
     verification = deploy.get('verification') or {}
     require(verification.get('commit') == target['commit'] and verification.get('tree') == target['tree'],
             'deploy verification differs from the recorded deployment target')
+    approval = deploy.get('approval') or {}
+    pinned = _resolve_pinned_deploy(
+        record, target['commit'],
+        host=verification.get('host') or approval.get('host'),
+        stack=verification.get('stack') or approval.get('stack'))
+    if pinned is not None or verification.get('host') or approval.get('host'):
+        require(pinned is not None, 'configured deployment registration missing for recorded verification')
+        require(verification.get('host') == pinned['host'] and verification.get('stack') == pinned['stack'],
+                'deploy verification host/stack differs from pinned registration')
+        require(verification.get('required_services') == pinned['required_services'],
+                'deploy verification required_services differs from pinned registration')
+        deploy_mod = _load_deploy_module()
+        live_state = deploy_mod.verify_locked_state(pinned, expected_receipt=verification.get('receipt'))
+        receipt = live_state['receipt']
+        require(receipt.get('actual_source') == verification.get('actual_source'),
+                'live receipt actual_source drifted from recorded verification')
+        artifacts = verification.get('artifacts') or {}
+        for svc in pinned['required_services']:
+            rec = receipt['services'].get(svc) or {}
+            expected = artifacts.get(svc) or {}
+            require(rec.get('container_id') == expected.get('container_id')
+                    and rec.get('running_image_id') == expected.get('running_image_id')
+                    and rec.get('built_revision') == verification.get('actual_source'),
+                    f'live container artifact drifted for {svc} after deploy verification')
+
+
+def _validate_batch_authorization(record, target, batch_auth):
+    require(isinstance(batch_auth, dict), 'batch_authorization must be an object')
+    actual_commit = batch_auth.get('actual_commit')
+    require(isinstance(actual_commit, str) and re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', actual_commit),
+            'batch_authorization requires a full actual_commit SHA')
+    require(isinstance(batch_auth.get('evidence'), str) and batch_auth['evidence'].strip(),
+            'batch_authorization requires evidence')
+    resolved_actual = git(record['repo'], 'rev-parse', '--verify', actual_commit + '^{commit}')
+    require(subprocess.run(['git', '-C', record['repo'], 'merge-base', '--is-ancestor',
+                            target['commit'], resolved_actual],
+                           capture_output=True, check=False).returncode == 0,
+            'batch_authorization actual_commit must descend from the approved target commit')
+    destination = target.get('ref') or destination_ref(record)
+    require(ref_exists(record, destination),
+            'the destination ref for the deployment target is missing')
+    require(subprocess.run(['git', '-C', record['repo'], 'merge-base', '--is-ancestor',
+                            resolved_actual, destination],
+                           capture_output=True, check=False).returncode == 0,
+            'batch_authorization actual_commit is not on ' + destination)
+    return {'actual_commit': resolved_actual, 'evidence': batch_auth['evidence']}
 
 
 def deploy_approve(record, data):
     require(record.get('completion_scope') == 'live-deploy',
             'deploy-approve applies to live-deploy runs')
-    deploy = record.get('deploy') or {}
+    deploy = record.setdefault('deploy', {'status': 'pending-approval', 'history': []})
     target = deploy.get('target')
     require(isinstance(target, dict) and target.get('commit'),
             'record the merged deployment target at the ship checkpoint first')
@@ -1713,12 +1793,48 @@ def deploy_approve(record, data):
             'deploy-approve commit differs from the recorded deployment target')
     require(isinstance(data.get('evidence'), str) and data['evidence'].strip(),
             'the user deploy authorization evidence is required')
+    for forbidden in ('deploy_state_root', 'receipt_dir', 'no_lock'):
+        require(forbidden not in data, f'per-call override is not permitted: {forbidden}')
+    pinned = _resolve_pinned_deploy(record, target['commit'], host=data.get('host'), stack=data.get('stack'))
+    batch_auth = data.get('batch_authorization')
+    if batch_auth is not None:
+        require(pinned is not None, 'batch_authorization is not supported for unconfigured deployments')
+        batch_auth = _validate_batch_authorization(record, target, batch_auth)
+    approval = {'evidence': data['evidence'], 'commit': target['commit'], 'at': observed_at()}
+    if pinned is not None:
+        if 'checkout' in data:
+            require(Path(data['checkout']).expanduser().resolve() == Path(pinned['checkout']).resolve(),
+                    'deploy-approve checkout differs from registered checkout')
+        if 'command' in data:
+            require(data['command'] == pinned['command'],
+                    'deploy-approve command differs from registered command')
+        if 'required_services' in data or 'services' in data:
+            req = data.get('required_services') if 'required_services' in data else data.get('services')
+            require(req == pinned['required_services'],
+                    'deploy-approve required_services cannot narrow or alter registered services')
+        approval.update(
+            host=pinned['host'],
+            stack=pinned['stack'],
+            checkout=pinned['checkout'],
+            command=list(pinned['command']),
+            required_services=list(pinned['required_services']),
+        )
+        if pinned.get('project_name'):
+            approval['project_name'] = pinned['project_name']
+        if pinned.get('compose_file'):
+            approval['compose_file'] = pinned['compose_file']
+        if batch_auth is not None:
+            approval['batch_authorization'] = batch_auth
+    previous_batch = (deploy.get('approval') or {}).get('batch_authorization')
     deploy.setdefault('history', []).append(
         {'status': deploy.get('status'), 'commit': target['commit'],
          'evidence': data['evidence'], 'at': observed_at()})
-    deploy['approval'] = {'evidence': data['evidence'], 'commit': target['commit'],
-                          'at': observed_at()}
-    if deploy.get('status') != 'verified':
+    deploy['approval'] = approval
+    if deploy.get('status') == 'verified' and previous_batch == approval.get('batch_authorization'):
+        deploy.pop('handoff', None)
+    else:
+        if deploy.get('status') == 'verified':
+            deploy.pop('verification', None)
         deploy['status'] = 'approved'
         deploy.pop('handoff', None)
 
@@ -1735,22 +1851,102 @@ def deploy_verify(record, data):
     require_target_current(record)
     require(data.get('commit') == target['commit'],
             'deploy verification commit differs from the recorded deployment target')
-    checks = data.get('checks')
-    require(isinstance(checks, list) and checks and all(
-        isinstance(check, dict) and isinstance(check.get('command'), list) and check['command']
-        and all(isinstance(arg, str) and arg for arg in check['command'])
-        and check.get('exit_code') == 0 and check.get('commit') == target['commit']
-        for check in checks),
-            'deploy verification needs successful checks: a list of '
-            '{command: [argv strings], exit_code: 0, commit} for the recorded target')
     require(isinstance(data.get('evidence'), str) and data['evidence'].strip(),
             'deploy verification evidence is required')
+    for forbidden in ('deploy_state_root', 'receipt_dir', 'no_lock'):
+        require(forbidden not in data, f'per-call override is not permitted: {forbidden}')
+
+    approval = deploy.get('approval') or {}
+    pinned = _resolve_pinned_deploy(
+        record, target['commit'], host=approval.get('host'), stack=approval.get('stack'))
+    if pinned is None and not approval.get('host'):
+        require(data.get('batch_authorization') is None and 'batch_authorization' not in approval,
+                'batch_authorization is not supported for unconfigured deployments')
+        checks = data.get('checks')
+        _validate_target_checks(checks, target['commit'])
+        deploy.setdefault('history', []).append(
+            {'status': deploy.get('status'), 'commit': target['commit'],
+             'evidence': data['evidence'], 'at': observed_at()})
+        deploy['verification'] = {'commit': target['commit'], 'tree': target['tree'],
+                                  'checks': checks, 'evidence': data['evidence'],
+                                  'at': observed_at()}
+        deploy['status'] = 'verified'
+        deploy.pop('handoff', None)
+        return
+
+    require(pinned is not None and approval.get('host') == pinned['host']
+            and approval.get('stack') == pinned['stack']
+            and approval.get('required_services') == pinned['required_services']
+            and approval.get('command') == pinned['command'],
+            'configured deployment requires pinned registration from deploy-approve')
+    if 'host' in data:
+        require(data['host'] == approval['host'], 'host differs from pinned deploy approval')
+    if 'stack' in data:
+        require(data['stack'] == approval['stack'], 'stack differs from pinned deploy approval')
+    if 'checkout' in data:
+        require(Path(data['checkout']).expanduser().resolve() == Path(approval['checkout']).resolve(),
+                'checkout differs from pinned deploy approval')
+    if 'command' in data:
+        require(data['command'] == approval['command'], 'command differs from pinned deploy approval')
+    if 'required_services' in data or 'services' in data:
+        req = data.get('required_services') if 'required_services' in data else data.get('services')
+        require(req == approval['required_services'],
+                'required_services cannot be downgraded or changed from pinned deploy approval')
+
+    deploy_mod = _load_deploy_module()
+    verified_host = deploy_mod.verify_locked_state(pinned, expected_receipt=data.get('receipt'))
+    receipt = verified_host['receipt']
+    actual_source = receipt['actual_source']
+    batch_auth = approval.get('batch_authorization')
+    checks = data.get('checks')
+
+    if actual_source == target['commit']:
+        if batch_auth is not None:
+            require(batch_auth['actual_commit'] == actual_source,
+                    'receipt actual_source differs from batch_authorization actual_commit')
+        if checks is not None:
+            _validate_target_checks(checks, target['commit'])
+        else:
+            checks = []
+    else:
+        require(isinstance(batch_auth, dict) and batch_auth.get('actual_commit') == actual_source,
+                'receipt actual_source differs from approved target without matching batch_authorization')
+        if data.get('batch_authorization') is not None:
+            require(isinstance(data['batch_authorization'], dict)
+                    and data['batch_authorization'].get('actual_commit') == actual_source,
+                    'batch_authorization differs from pinned deploy approval')
+        _validate_batch_authorization(record, target, batch_auth)
+        _validate_target_checks(checks, target['commit'])
+
+    artifacts = {
+        svc: {
+            'built_revision': receipt['services'][svc]['built_revision'],
+            'built_image_id': receipt['services'][svc]['built_image_id'],
+            'running_image_id': receipt['services'][svc]['running_image_id'],
+            'container_id': receipt['services'][svc]['container_id'],
+        }
+        for svc in approval['required_services']
+    }
     deploy.setdefault('history', []).append(
         {'status': deploy.get('status'), 'commit': target['commit'],
          'evidence': data['evidence'], 'at': observed_at()})
-    deploy['verification'] = {'commit': target['commit'], 'tree': target['tree'],
-                              'checks': checks, 'evidence': data['evidence'],
-                              'at': observed_at()}
+    verification = {
+        'commit': target['commit'],
+        'tree': target['tree'],
+        'actual_source': actual_source,
+        'host': approval['host'],
+        'stack': approval['stack'],
+        'checkout': approval['checkout'],
+        'required_services': list(approval['required_services']),
+        'artifacts': artifacts,
+        'receipt': {'path': verified_host['receipt_path'], 'sha256': verified_host['receipt_sha256']},
+        'checks': checks,
+        'evidence': data['evidence'],
+        'at': observed_at(),
+    }
+    if batch_auth is not None:
+        verification['batch_authorization'] = batch_auth
+    deploy['verification'] = verification
     deploy['status'] = 'verified'
     deploy.pop('handoff', None)
 

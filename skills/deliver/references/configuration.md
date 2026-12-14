@@ -78,6 +78,44 @@ tables use the same shape under `[hosts.herdr.roles.<role>]` and take
   controls scheduling and landing; do not rewrite live profiles or reinterpret
   Orca/Herdr settings as Paseo permissions.
 
+### Coordinated host deployments
+
+Projects with host-coordinated Compose stacks declare them under
+`[deploy.hosts.<host>.stacks.<stack>]` in `docs/agents/delivery.toml` (distinct
+from `[hosts.herdr.roles.*]` and `[hosts.orca.roles.*]`), or in the host-side
+registry (`$XDG_CONFIG_HOME/flyingnobita-deliver/deploy.toml` /
+`DELIVER_DEPLOY_CONFIG`):
+
+- `checkout`: canonical checkout path on the host (defaults to the repo root when
+  declared inside `docs/agents/delivery.toml`; required in an external host
+  registry).
+- `compose_file` and `project_name`: Compose file path and `--project-name`.
+  Coordinated `deliver-deploy.py deploy` currently supports Compose stacks
+  only (`compose_file` and `project_name` are required for `deploy`); `lookup`
+  returns `kind: "compose"` when `compose_file` is present and
+  `kind: "non-compose"` when omitted, while `non-compose` and unconfigured
+  checkouts keep existing behavior.
+- `required_services` (or `services`): non-empty list of unique service names
+  that must all be built, running, and probed for the revision.
+- `command`: optional explicit command argv (defaults to `docker compose --file
+  ... --project-name ...`); optional `docker_bin` overrides the `docker` binary.
+- `probes.<service>`: per-service live probe argv (`command = [...]` or inline
+  list). Every required service needs a probe for `deliver-deploy.py deploy`.
+- `pre_restart_check.<service>`: optional effective-user candidate input check
+  (`build_paths`, `path_map`, `read_paths`, `entrypoint`) run against the last
+  verified deployed revision via `docker compose run --rm --no-deps --entrypoint
+  sh <service>` before touching running containers.
+
+`deliver-deploy.py` and `deliver-runtime.py` resolve this config and the common
+state root (`$XDG_STATE_HOME/flyingnobita-deliver/deploy/<host>__<stack>`,
+fallback `~/.local/state/...`) identically, reject checkout aliases and
+duplicate `(host, project_name)` entries across both in-memory configs and
+current-state host registrations under `registry.lock`, enforce full-field
+consistency across `config_path` / host config / repo config collisions, refuse
+alternate state-root or per-call overrides, and fail closed if a registered
+command or probe binary is missing or unexecutable. Repos without `[deploy]`
+remain unconfigured and keep exact-target `deploy-verify`.
+
 ### Changing a Herdr harness
 
 When changing a role's `harness`, set a compatible `model`, `effort` and `mode`
