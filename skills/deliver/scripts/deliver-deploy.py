@@ -122,11 +122,10 @@ def remove_private_file(path):
 
 
 @contextmanager
-def host_lock(host, stack, timeout_s=30.0):
+def _flock_path(lock_path, timeout_s, label):
     require(type(timeout_s) in (int, float) and not isinstance(timeout_s, bool) and timeout_s >= 0,
             'lock_timeout_s must be a non-negative number')
-    directory = deploy_state_dir(host, stack, create=True)
-    lock_path = directory / 'lock'
+    ensure_private_dir(lock_path.parent)
     require(not lock_path.is_symlink(), 'deployment lock path must not be a symlink')
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     os.fchmod(fd, 0o600)
@@ -140,15 +139,29 @@ def host_lock(host, stack, timeout_s=30.0):
                 break
             except BlockingIOError:
                 if timeout_s == 0:
-                    raise ValueError(f'deployment lock is busy for {host}/{stack}') from None
+                    raise ValueError(f'{label} lock is busy') from None
                 if time.monotonic() >= deadline:
-                    raise ValueError(f'timed out waiting for deployment lock for {host}/{stack}') from None
+                    raise ValueError(f'timed out waiting for {label} lock') from None
                 time.sleep(0.05)
-        yield directory
+        yield lock_path.parent
     finally:
         if acquired:
             fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
+
+
+@contextmanager
+def host_lock(host, stack, timeout_s=30.0):
+    directory = deploy_state_dir(host, stack, create=True)
+    with _flock_path(directory / 'lock', timeout_s, f'deployment ({host}/{stack})'):
+        yield directory
+
+
+@contextmanager
+def registry_lock(timeout_s=30.0):
+    deploy_dir = common_state_root(create=True)
+    with _flock_path(deploy_dir / 'registry.lock', timeout_s, 'deployment registry'):
+        yield deploy_dir
 
 
 def resolve_executable(name, label):
@@ -386,6 +399,113 @@ def _validate_entry_executables(entry):
         resolve_executable(argv[0], f'{entry["host"]}/{entry["stack"]} probe {svc}')
 
 
+REGISTRATION_FIELDS = (
+    'checkout', 'compose_file', 'project_name', 'docker_bin',
+    'command', 'required_services', 'probes', 'pre_restart_check',
+)
+
+
+def _entries_match(first, second):
+    return all(first.get(field) == second.get(field) for field in REGISTRATION_FIELDS)
+
+
+def _merge_config_entries(base_entries, new_entries, conflict_label):
+    by_key = {(e['host'], e['stack']): e for e in base_entries}
+    for e in new_entries:
+        k = (e['host'], e['stack'])
+        if k in by_key:
+            require(_entries_match(by_key[k], e),
+                    f'{conflict_label} for {k[0]}/{k[1]}')
+        else:
+            base_entries.append(e)
+            by_key[k] = e
+
+
+def _persisted_registry_entries():
+    deploy_dir = common_state_root(create=False)
+    if not deploy_dir.exists():
+        return []
+    ensure_private_dir(deploy_dir)
+    persisted = []
+    for subdir in sorted(deploy_dir.iterdir()):
+        if not subdir.is_dir() or subdir.is_symlink() or '__' not in subdir.name:
+            continue
+        ensure_private_dir(subdir)
+        records = []
+        for filename in ('registration.json', 'intent.json', 'receipt.json'):
+            path = subdir / filename
+            if path.exists():
+                data, _ = read_private_json(path)
+                records.append((filename, data))
+        if not records:
+            continue
+        anchor_name, anchor = records[0]
+        host = anchor.get('host')
+        stack = anchor.get('stack')
+        checkout = anchor.get('checkout')
+        project_name = anchor.get('project_name')
+        require(isinstance(host, str) and IDENTIFIER_RE.fullmatch(host)
+                and isinstance(stack, str) and IDENTIFIER_RE.fullmatch(stack)
+                and subdir.name == f'{host}__{stack}',
+                f'persisted state directory {subdir.name} has mismatched host/stack in {anchor_name}')
+        require(isinstance(checkout, str) and checkout.strip(),
+                f'persisted {anchor_name} missing checkout in {subdir.name}')
+        canonical_checkout = str(Path(checkout).expanduser().resolve())
+        for filename, rec in records[1:]:
+            require(rec.get('host') == host and rec.get('stack') == stack
+                    and isinstance(rec.get('checkout'), str)
+                    and str(Path(rec['checkout']).expanduser().resolve()) == canonical_checkout
+                    and rec.get('project_name') == project_name,
+                    f'inconsistent persisted {filename} vs {anchor_name} in {subdir.name}')
+        persisted.append({
+            'host': host,
+            'stack': stack,
+            'checkout': canonical_checkout,
+            'project_name': project_name,
+        })
+    return persisted
+
+
+def _validate_against_persisted_registry(entries):
+    persisted = _persisted_registry_entries()
+    if not persisted:
+        return
+    by_key = {(e['host'], e['stack']): e for e in entries}
+    combined = list(entries)
+    for rec in persisted:
+        k = (rec['host'], rec['stack'])
+        if k in by_key:
+            cur = by_key[k]
+            require(rec['checkout'] == cur['checkout'],
+                    f'checkout alias conflict: stack {k[0]}/{k[1]} is registered to {rec["checkout"]}, '
+                    f'not {cur["checkout"]}')
+            require(rec['project_name'] == cur.get('project_name'),
+                    f'stack {k[0]}/{k[1]} project_name {cur.get("project_name")!r} '
+                    f'conflicts with registered {rec["project_name"]!r}')
+        else:
+            combined.append(rec)
+    _validate_registry_aliases(combined)
+
+
+def _record_registration(entry):
+    state_dir = deploy_state_dir(entry['host'], entry['stack'], create=True)
+    reg_path = state_dir / 'registration.json'
+    reg_data = {
+        'schema': 1,
+        'host': entry['host'],
+        'stack': entry['stack'],
+        'checkout': entry['checkout'],
+        'project_name': entry['project_name'],
+        'compose_file': entry['compose_file'],
+        'command': entry['command'],
+    }
+    if reg_path.exists():
+        existing, _ = read_private_json(reg_path)
+        if existing == reg_data:
+            return
+    atomic_write_private_json(reg_path, reg_data)
+
+
 def resolve_stack(checkout, host=None, stack=None, config_path=None, revision=None, check_bins=True):
     require(isinstance(checkout, str) and checkout.strip(), 'checkout path is required')
     canonical_checkout = str(Path(checkout).expanduser().resolve())
@@ -400,40 +520,23 @@ def resolve_stack(checkout, host=None, stack=None, config_path=None, revision=No
         require(isinstance(config_path, str) and config_path.strip(), 'config_path must be non-empty')
         cfg_file = Path(config_path).expanduser()
         cfg_entries = _parse_deploy_table(_read_toml_file(cfg_file), str(cfg_file.resolve()))
-        if entries:
-            by_key = {(e['host'], e['stack']): e for e in entries}
-            for e in cfg_entries:
-                k = (e['host'], e['stack'])
-                if k in by_key and by_key[k]['checkout'] != e['checkout']:
-                    raise ValueError(f'config_path conflicts with host deploy config for {k[0]}/{k[1]}')
-                if k not in by_key:
-                    entries.append(e)
-        else:
-            entries.extend(cfg_entries)
+        _merge_config_entries(entries, cfg_entries, 'config_path conflicts with host deploy config')
 
     repo_doc, repo_src = _read_repo_toml(Path(canonical_checkout), revision=revision)
     if repo_doc is not None:
         repo_entries = _parse_deploy_table(repo_doc, repo_src, base_dir=Path(canonical_checkout))
-        if entries:
-            by_key = {(e['host'], e['stack']): e for e in entries}
-            for e in repo_entries:
-                k = (e['host'], e['stack'])
-                if k in by_key:
-                    if config_path is not None and (
-                        by_key[k]['checkout'] != e['checkout']
-                        or by_key[k]['command'] != e['command']
-                        or by_key[k]['required_services'] != e['required_services']
-                    ):
-                        raise ValueError(f'config_path conflicts with repo deploy config for {k[0]}/{k[1]}')
-                else:
-                    entries.append(e)
-        else:
-            entries.extend(repo_entries)
+        conflict_label = (
+            'config_path conflicts with repo deploy config'
+            if config_path is not None
+            else 'host deploy config conflicts with repo deploy config'
+        )
+        _merge_config_entries(entries, repo_entries, conflict_label)
 
     if not entries:
         return None
 
     _validate_registry_aliases(entries)
+    _validate_against_persisted_registry(entries)
     matched = [e for e in entries if e['checkout'] == canonical_checkout]
     if not matched:
         return None
@@ -660,8 +763,35 @@ def _receipt_matches_live(receipt, entry, expected_source, live):
     return True
 
 
+def _build_receipt(entry, approved_target, actual_source, built_images, live, probe_results):
+    return {
+        'schema': 1,
+        'host': entry['host'],
+        'stack': entry['stack'],
+        'checkout': entry['checkout'],
+        'project_name': entry['project_name'],
+        'compose_file': entry['compose_file'],
+        'command': entry['command'],
+        'approved_target': approved_target,
+        'actual_source': actual_source,
+        'recorded_at': observed_at(),
+        'services': {
+            svc: {
+                'built_revision': actual_source,
+                'built_image_id': built_images[svc],
+                'running_image_id': live[svc]['running_image_id'],
+                'container_id': live[svc]['container_id'],
+                'probes': probe_results[svc],
+            }
+            for svc in entry['required_services']
+        },
+    }
+
+
 def verify_locked_state(entry, expected_receipt=None):
-    """Acquire the host/stack lock and validate authoritative receipt.json + live state."""
+    """Acquire the registry and host/stack locks and validate authoritative receipt.json + live state."""
+    with registry_lock(timeout_s=30.0):
+        _validate_against_persisted_registry([entry])
     with host_lock(entry['host'], entry['stack'], timeout_s=30.0) as state_dir:
         intent_path = state_dir / 'intent.json'
         receipt_path = state_dir / 'receipt.json'
@@ -730,6 +860,20 @@ def deploy(data, reconcile_only=False):
     target_arg = data.get('target_commit') or data.get('commit')
     approved_target = data.get('approved_target') or target_arg
 
+    with registry_lock(timeout_s=lock_timeout_s):
+        entry = resolve_stack(
+            checkout,
+            host=data.get('host'),
+            stack=data.get('stack'),
+            config_path=data.get('config_path'),
+            check_bins=True,
+        )
+        require(entry is not None, 'checkout is not registered for coordinated deploy')
+        require(entry['compose_file'] is not None and entry['project_name'] is not None,
+                'registered stack requires compose_file and project_name; '
+                'generic non-Compose deploy adapter is outside this Compose pilot')
+        _record_registration(entry)
+
     with host_lock(entry['host'], entry['stack'], timeout_s=lock_timeout_s) as state_dir:
         _require_clean_checkout(entry['checkout'])
         live_head = git(entry['checkout'], 'rev-parse', 'HEAD')
@@ -756,28 +900,14 @@ def deploy(data, reconcile_only=False):
                 require(svc in built_images and live[svc]['running_image_id'] == built_images[svc],
                         f'live image mismatch during recovery for {svc}')
             probe_results = run_probes(entry)
-            receipt_data = {
-                'schema': 1,
-                'host': entry['host'],
-                'stack': entry['stack'],
-                'checkout': entry['checkout'],
-                'project_name': entry['project_name'],
-                'compose_file': entry['compose_file'],
-                'command': entry['command'],
-                'approved_target': intent.get('approved_target') or intent_source,
-                'actual_source': intent_source,
-                'recorded_at': observed_at(),
-                'services': {
-                    svc: {
-                        'built_revision': intent_source,
-                        'built_image_id': built_images[svc],
-                        'running_image_id': live[svc]['running_image_id'],
-                        'container_id': live[svc]['container_id'],
-                        'probes': probe_results[svc],
-                    }
-                    for svc in entry['required_services']
-                },
-            }
+            receipt_data = _build_receipt(
+                entry,
+                intent.get('approved_target') or intent_source,
+                intent_source,
+                built_images,
+                live,
+                probe_results,
+            )
             _, receipt_sha = atomic_write_private_json(receipt_path, receipt_data)
             remove_private_file(intent_path)
             return {
@@ -945,28 +1075,14 @@ def deploy(data, reconcile_only=False):
                     f'{built_images[svc]} for {svc} after restart')
 
         probe_results = run_probes(entry)
-        receipt_data = {
-            'schema': 1,
-            'host': entry['host'],
-            'stack': entry['stack'],
-            'checkout': entry['checkout'],
-            'project_name': entry['project_name'],
-            'compose_file': entry['compose_file'],
-            'command': entry['command'],
-            'approved_target': approved_resolved,
-            'actual_source': actual_source,
-            'recorded_at': observed_at(),
-            'services': {
-                svc: {
-                    'built_revision': actual_source,
-                    'built_image_id': built_images[svc],
-                    'running_image_id': live[svc]['running_image_id'],
-                    'container_id': live[svc]['container_id'],
-                    'probes': probe_results[svc],
-                }
-                for svc in entry['required_services']
-            },
-        }
+        receipt_data = _build_receipt(
+            entry,
+            approved_resolved,
+            actual_source,
+            built_images,
+            live,
+            probe_results,
+        )
         _, receipt_sha = atomic_write_private_json(receipt_path, receipt_data)
         remove_private_file(intent_path)
         return {

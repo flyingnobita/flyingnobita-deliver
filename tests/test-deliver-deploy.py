@@ -419,6 +419,51 @@ class DeployGateTests(unittest.TestCase):
             self.assertEqual(retry1['deploy']['target']['commit'], c1)
             self.assertEqual(retry1['deploy']['verification']['actual_source'], c2)
 
+    def test_cross_repo_duplicate_project_blocked_in_deploy_approve_and_verify(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_a, state_root, _, _, env = self.setup_configured_repo(root)
+            run_a, merged_a = self.ship_branch_change(
+                repo_a, state_root, 'deliver-a', root / 'wa', 'app.txt', 'v1\n', 82, env)
+            self.call_runtime('deploy-approve', {
+                **run_a, 'commit': merged_a, 'evidence': 'approve a'}, env)
+            dep_a = self.run_cli(DEPLOY_CLI, 'deploy', {
+                'checkout': str(repo_a), 'target_commit': merged_a}, env)
+            self.assertEqual(dep_a.returncode, 0, dep_a.stderr)
+            self.assertEqual(self.call_runtime('deploy-verify', {
+                **run_a, 'commit': merged_a, 'evidence': 'verify a'}, env)['status'], 'verified')
+
+            # Distinct repo_b claiming the same (host="local", project_name="demo") under stack="beta".
+            repo_b = root / 'repo-b'
+            repo_b.mkdir()
+            self.git(repo_b, 'init', '-q', '-b', 'main')
+            self.git(repo_b, 'config', 'user.name', 'Fixture')
+            self.git(repo_b, 'config', 'user.email', 'fixture@example.invalid')
+            self.git(repo_b, 'config', 'commit.gpgsign', 'false')
+            (repo_b / 'compose.yaml').write_text('services:\n  web:\n    build: .\n')
+            (repo_b / 'app.txt').write_text('b0\n')
+            (repo_b / 'docs/agents').mkdir(parents=True)
+            (repo_b / 'docs/agents/delivery.toml').write_text(
+                f'[deploy.hosts.local.stacks.beta]\n'
+                f'checkout = "{repo_b}"\n'
+                f'compose_file = "compose.yaml"\n'
+                f'project_name = "demo"\n'
+                f'docker_bin = "{root / "bin/docker"}"\n'
+                f'required_services = ["web"]\n'
+                f'[deploy.hosts.local.stacks.beta.probes]\n'
+                f'web = ["{root / "bin/probe"}", "web"]\n'
+            )
+            self.git(repo_b, 'add', '.')
+            self.git(repo_b, 'commit', '-qm', 'init b')
+            run_b, merged_b = self.ship_branch_change(
+                repo_b, state_root, 'deliver-b', root / 'wb', 'app.txt', 'b1\n', 83, env)
+            err = self.call_runtime('deploy-approve', {
+                **run_b, 'commit': merged_b, 'evidence': 'approve b'}, env, ok=False)
+            self.assertIn('project_name', err.lower())
+            # Repeat deploy-verify on repo_a stays verified with zero self-conflict.
+            self.assertEqual(self.call_runtime('deploy-verify', {
+                **run_a, 'commit': merged_a, 'evidence': 'retry a'}, env)['status'], 'verified')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -477,6 +477,161 @@ class DeliverDeployBootstrapTests(unittest.TestCase):
             receipt = json.loads((state_home / 'flyingnobita-deliver/deploy/local__demo/receipt.json').read_text())
             self.assertEqual(receipt['actual_source'], c2)
 
+    def test_cross_repo_duplicate_project_and_alias_blocked_under_registry_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_a, _, state_home, shim_state, _, probe_fail, c1_a, env = self.setup_stack(root)
+            # Second distinct checkout registering the same (host, project_name) under a different stack key.
+            repo_b = root / 'arbitrary-checkout-b'
+            repo_b.mkdir()
+            self.git(repo_b, 'init', '-q', '-b', 'main')
+            self.git(repo_b, 'config', 'user.name', 'Fixture')
+            self.git(repo_b, 'config', 'user.email', 'fixture@example.invalid')
+            self.git(repo_b, 'config', 'commit.gpgsign', 'false')
+            (repo_b / 'compose.yaml').write_text('services:\n  web:\n    build: .\n')
+            (repo_b / 'docs/agents').mkdir(parents=True)
+            (repo_b / 'docs/agents/delivery.toml').write_text(
+                f'[deploy.hosts.local.stacks.beta]\n'
+                f'checkout = "{repo_b}"\n'
+                f'compose_file = "compose.yaml"\n'
+                f'project_name = "demo"\n'
+                f'docker_bin = "{root / "bin/docker"}"\n'
+                f'required_services = ["web"]\n'
+                f'[deploy.hosts.local.stacks.beta.probes]\n'
+                f'web = ["{root / "bin/probe"}", "web"]\n'
+            )
+            self.git(repo_b, 'add', '.')
+            self.git(repo_b, 'commit', '-qm', 'init b')
+            c1_b = self.git(repo_b, 'rev-parse', 'HEAD')
+
+            # Concurrent race from empty state: at most one checkout registers (local, demo);
+            # the conflicting checkout fails closed without acquiring a separate lock or restarting twice.
+            slow_env = {**env, 'SHIM_BUILD_DELAY': '0.25'}
+            outcomes = {}
+
+            def run_one(name, checkout, rev):
+                res = subprocess.run(
+                    [sys.executable, str(DEPLOY_SCRIPT), 'deploy'],
+                    input=json.dumps({'checkout': str(checkout), 'target_commit': rev, 'lock_timeout_s': 10}),
+                    text=True, capture_output=True,
+                    env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', **slow_env},
+                    check=False,
+                )
+                outcomes[name] = (res.returncode, res.stdout, res.stderr)
+
+            t_a = threading.Thread(target=run_one, args=('a', repo_a, c1_a))
+            t_b = threading.Thread(target=run_one, args=('b', repo_b, c1_b))
+            t_a.start()
+            t_b.start()
+            t_a.join(timeout=15)
+            t_b.join(timeout=15)
+
+            passed = [k for k, (rc, _, _) in outcomes.items() if rc == 0]
+            failed = [k for k, (rc, _, _) in outcomes.items() if rc != 0]
+            self.assertEqual(len(passed), 1, outcomes)
+            self.assertEqual(len(failed), 1, outcomes)
+            self.assertIn('project_name', outcomes[failed[0]][2].lower())
+
+            # Sequential lookup/deploy from the losing repo is also refused; winner retry is idempotent.
+            winner_repo, winner_rev = (repo_a, c1_a) if passed[0] == 'a' else (repo_b, c1_b)
+            loser_repo, loser_rev = (repo_b, c1_b) if passed[0] == 'a' else (repo_a, c1_a)
+            self.assertIn('project_name', self.run_deploy(
+                'lookup', {'checkout': str(loser_repo)}, env, ok=False).lower())
+            self.assertIn('project_name', self.run_deploy(
+                'deploy', {'checkout': str(loser_repo), 'target_commit': loser_rev}, env, ok=False).lower())
+            repeat = self.run_deploy(
+                'deploy', {'checkout': str(winner_repo), 'target_commit': winner_rev}, env)
+            self.assertTrue(repeat['reused'])
+            self.assertEqual(json.loads(shim_state.read_text())['restarts']['web'], 1)
+
+            # Interrupted rollout on winner preserves registration.json and prior receipt.json on failed recovery.
+            (winner_repo / 'next.txt').write_text('v2\n')
+            self.git(winner_repo, 'add', 'next.txt')
+            self.git(winner_repo, 'commit', '-qm', 'v2')
+            c2 = self.git(winner_repo, 'rev-parse', 'HEAD')
+            probe_fail.write_text('fail\n')
+            self.assertIn('probe', self.run_deploy(
+                'deploy', {'checkout': str(winner_repo), 'target_commit': c2}, env, ok=False).lower())
+            winner_stack = 'demo' if passed[0] == 'a' else 'beta'
+            w_dir = state_home / f'flyingnobita-deliver/deploy/local__{winner_stack}'
+            self.assertTrue((w_dir / 'registration.json').exists())
+            self.assertEqual(stat.S_IMODE((w_dir / 'registration.json').stat().st_mode), 0o600)
+            self.assertEqual(json.loads((w_dir / 'receipt.json').read_text())['actual_source'], winner_rev)
+            probe_fail.unlink()
+            self.assertEqual(self.run_deploy(
+                'deploy', {'checkout': str(winner_repo)}, env, '--reconcile-only')['status'], 'recovered')
+
+    def test_config_path_field_swap_refused_and_noncompose_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, _, _, _, _, _, c1, env = self.setup_stack(root)
+            docker_bin = root / 'bin/docker'
+            probe_bin = root / 'bin/probe'
+
+            # Write repo config with explicit command + project_name + compose_file, then swap project_name in config_path.
+            explicit_cmd = f'["{docker_bin}", "compose", "--file", "{repo / "compose.yaml"}", "--project-name", "demo"]'
+            (repo / 'docs/agents/delivery.toml').write_text(
+                f'[deploy.hosts.local.stacks.demo]\n'
+                f'checkout = "{repo}"\n'
+                f'compose_file = "compose.yaml"\n'
+                f'project_name = "demo"\n'
+                f'docker_bin = "{docker_bin}"\n'
+                f'command = {explicit_cmd}\n'
+                f'required_services = ["web", "worker"]\n'
+                f'[deploy.hosts.local.stacks.demo.probes]\n'
+                f'web = ["{probe_bin}", "web"]\n'
+                f'worker = ["{probe_bin}", "worker"]\n'
+            )
+            swap_proj = root / 'swap-project.toml'
+            swap_proj.write_text(
+                f'[deploy.hosts.local.stacks.demo]\n'
+                f'checkout = "{repo}"\n'
+                f'compose_file = "compose.yaml"\n'
+                f'project_name = "other"\n'
+                f'docker_bin = "{docker_bin}"\n'
+                f'command = {explicit_cmd}\n'
+                f'required_services = ["web", "worker"]\n'
+                f'[deploy.hosts.local.stacks.demo.probes]\n'
+                f'web = ["{probe_bin}", "web"]\n'
+                f'worker = ["{probe_bin}", "worker"]\n'
+            )
+            self.assertIn('conflicts', self.run_deploy(
+                'lookup', {'checkout': str(repo), 'config_path': str(swap_proj)}, env, ok=False).lower())
+
+            swap_probe = root / 'swap-probe.toml'
+            swap_probe.write_text(
+                f'[deploy.hosts.local.stacks.demo]\n'
+                f'checkout = "{repo}"\n'
+                f'compose_file = "compose.yaml"\n'
+                f'project_name = "demo"\n'
+                f'docker_bin = "{docker_bin}"\n'
+                f'command = {explicit_cmd}\n'
+                f'required_services = ["web", "worker"]\n'
+                f'[deploy.hosts.local.stacks.demo.probes]\n'
+                f'web = ["{probe_bin}", "alt"]\n'
+                f'worker = ["{probe_bin}", "worker"]\n'
+            )
+            self.assertIn('conflicts', self.run_deploy(
+                'lookup', {'checkout': str(repo), 'config_path': str(swap_probe)}, env, ok=False).lower())
+
+            # Registered non-Compose checkout: lookup returns kind="non-compose", deploy refuses without creating state.
+            non_compose = root / 'non-compose'
+            non_compose.mkdir()
+            self.git(non_compose, 'init', '-q', '-b', 'main')
+            (non_compose / 'docs/agents').mkdir(parents=True)
+            (non_compose / 'docs/agents/delivery.toml').write_text(
+                f'[deploy.hosts.local.stacks.svc]\n'
+                f'command = ["{probe_bin}"]\n'
+                f'services = ["web"]\n'
+            )
+            nc_env = {'XDG_STATE_HOME': str(root / 'nc_xdg')}
+            looked = self.run_deploy('lookup', {'checkout': str(non_compose)}, nc_env)
+            self.assertTrue(looked['registered'])
+            self.assertEqual(looked['kind'], 'non-compose')
+            self.assertIn('compose', self.run_deploy(
+                'deploy', {'checkout': str(non_compose)}, nc_env, ok=False).lower())
+            self.assertFalse((root / 'nc_xdg').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
