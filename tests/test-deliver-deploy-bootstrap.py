@@ -43,7 +43,7 @@ with log_path.open('a') as f:
     f.write(json.dumps(args) + '\\n')
 
 state = json.loads(state_path.read_text()) if state_path.exists() else {
-    'images': {}, 'containers': {}, 'restarts': {}, 'counter': 0}
+    'images': {}, 'image_configs': {}, 'containers': {}, 'restarts': {}, 'counter': 0}
 
 def save():
     state_path.write_text(json.dumps(state))
@@ -77,11 +77,15 @@ if args and args[0] == 'compose':
             rev = ref_file.read_text().strip() if ref_file.exists() else head
         else:
             rev = head
+        same_cfg = {s.strip() for s in os.environ.get('SHIM_SAME_CONFIG_SERVICES', '').split(',') if s.strip()}
         services = [a for a in rest[1:] if not a.startswith('-')] or ['web', 'worker']
         for svc in services:
             tag = f'{project}-{svc}:latest'
             state['counter'] += 1
             state['images'][tag] = f'sha256:{rev[:12]}_{svc}_{state["counter"]}'
+            state.setdefault('image_configs', {})[tag] = (
+                f'samecfg:{svc}' if svc in same_cfg else f'cfg:{rev[:12]}_{svc}'
+            )
         save()
         sys.exit(0)
     if sub == 'config' and '--format' in rest and 'json' in rest:
@@ -109,14 +113,21 @@ if args and args[0] == 'compose':
         if '--no-build' not in rest or '--pull' not in rest:
             print('missing --no-build --pull never', file=sys.stderr)
             sys.exit(2)
+        force_recreate = '--force-recreate' in rest
         services = [a for a in rest[1:] if not a.startswith('-') and a != 'never']
         for svc in services:
             tag = f'{project}-{svc}:latest'
             img = state['images'][tag]
+            cfg_hash = state.get('image_configs', {}).get(tag, img)
+            existing = state['containers'].get(f'{project}:{svc}')
+            if existing and existing.get('config_hash') == cfg_hash and not force_recreate:
+                # Match Docker Compose 5.8.1: skip recreation when image config digest matches.
+                continue
             state['counter'] += 1
             cid = f'cid_{svc}_{state["counter"]}'
             state['containers'][f'{project}:{svc}'] = {
-                'id': cid, 'image': img, 'running': True, 'project': project, 'service': svc}
+                'id': cid, 'image': img, 'config_hash': cfg_hash,
+                'running': True, 'project': project, 'service': svc}
             state['restarts'][svc] = state['restarts'].get(svc, 0) + 1
         save()
         sys.exit(0)
@@ -631,6 +642,42 @@ class DeliverDeployBootstrapTests(unittest.TestCase):
             self.assertIn('compose', self.run_deploy(
                 'deploy', {'checkout': str(non_compose)}, nc_env, ok=False).lower())
             self.assertFalse((root / 'nc_xdg').exists())
+
+    def test_rollout_passes_force_recreate_when_oci_image_id_changes_with_same_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, _, state_home, shim_state, shim_log, _, c1, env = self.setup_stack(root)
+            same_cfg_env = {**env, 'SHIM_SAME_CONFIG_SERVICES': 'worker'}
+
+            first = self.run_deploy('deploy', {'checkout': str(repo), 'target_commit': c1}, same_cfg_env)
+            self.assertFalse(first['reused'])
+            worker_img_1 = first['services']['worker']['running_image_id']
+
+            # Advance commit: web changes and worker rebuilds to a new OCI image ID with identical config digest.
+            (repo / 'web/app.py').write_text('v2\n')
+            self.git(repo, 'add', 'web/app.py')
+            self.git(repo, 'commit', '-qm', 'web v2')
+            c2 = self.git(repo, 'rev-parse', 'HEAD')
+
+            second = self.run_deploy('deploy', {'checkout': str(repo), 'target_commit': c2}, same_cfg_env)
+            self.assertFalse(second['reused'])
+            worker_img_2 = second['services']['worker']['running_image_id']
+            self.assertNotEqual(worker_img_2, worker_img_1)
+            self.assertEqual(second['services']['worker']['built_image_id'], worker_img_2)
+            self.assertEqual(json.loads(shim_state.read_text())['restarts'], {'web': 2, 'worker': 2})
+
+            up_calls = [json.loads(line) for line in shim_log.read_text().splitlines()
+                        if line and json.loads(line)[:2] == ['compose', '--file'] and 'up' in json.loads(line)]
+            self.assertTrue(up_calls and all('--force-recreate' in call for call in up_calls), up_calls)
+
+            # Second-rewrite / repeat call at c2 reuses live services with zero extra restarts.
+            repeat = self.run_deploy('deploy', {'checkout': str(repo), 'target_commit': c2}, same_cfg_env)
+            self.assertTrue(repeat['reused'])
+            self.assertEqual(repeat['restarted_services'], [])
+            self.assertEqual(json.loads(shim_state.read_text())['restarts'], {'web': 2, 'worker': 2})
+            receipt = json.loads((state_home / 'flyingnobita-deliver/deploy/local__demo/receipt.json').read_text())
+            self.assertEqual(receipt['actual_source'], c2)
+            self.assertEqual(receipt['services']['worker']['running_image_id'], worker_img_2)
 
 
 if __name__ == '__main__':

@@ -1061,7 +1061,8 @@ def deploy(data, reconcile_only=False):
         atomic_write_private_json(intent_path, intent_data)
 
         up_res = subprocess.run(
-            _compose_cmd(entry, 'up', '-d', '--no-build', '--pull', 'never', *entry['required_services']),
+            _compose_cmd(entry, 'up', '-d', '--no-build', '--pull', 'never',
+                         '--force-recreate', *entry['required_services']),
             cwd=entry['checkout'], capture_output=True, text=True, check=False,
         )
         require(up_res.returncode == 0,
