@@ -421,53 +421,69 @@ def _merge_config_entries(base_entries, new_entries, conflict_label):
             by_key[k] = e
 
 
-def _persisted_registry_entries():
+def _read_persisted_subdir(subdir):
+    ensure_private_dir(subdir)
+    records = []
+    for filename in ('registration.json', 'intent.json', 'receipt.json'):
+        path = subdir / filename
+        if path.exists():
+            data, _ = read_private_json(path)
+            records.append((filename, data))
+    if not records:
+        return None
+    anchor_name, anchor = records[0]
+    host = anchor.get('host')
+    stack = anchor.get('stack')
+    checkout = anchor.get('checkout')
+    project_name = anchor.get('project_name')
+    require(isinstance(host, str) and IDENTIFIER_RE.fullmatch(host)
+            and isinstance(stack, str) and IDENTIFIER_RE.fullmatch(stack)
+            and subdir.name == f'{host}__{stack}',
+            f'persisted state directory {subdir.name} has mismatched host/stack in {anchor_name}')
+    require(isinstance(checkout, str) and checkout.strip(),
+            f'persisted {anchor_name} missing checkout in {subdir.name}')
+    canonical_checkout = str(Path(checkout).expanduser().resolve())
+    for filename, rec in records[1:]:
+        require(rec.get('host') == host and rec.get('stack') == stack
+                and isinstance(rec.get('checkout'), str)
+                and str(Path(rec['checkout']).expanduser().resolve()) == canonical_checkout
+                and rec.get('project_name') == project_name,
+                f'inconsistent persisted {filename} vs {anchor_name} in {subdir.name}')
+    return {
+        'host': host,
+        'stack': stack,
+        'checkout': canonical_checkout,
+        'project_name': project_name,
+    }
+
+
+def _persisted_registry_entries(target_dirs=None):
     deploy_dir = common_state_root(create=False)
     if not deploy_dir.exists():
         return []
     ensure_private_dir(deploy_dir)
+    target_set = set(target_dirs or ())
     persisted = []
     for subdir in sorted(deploy_dir.iterdir()):
         if not subdir.is_dir() or subdir.is_symlink() or '__' not in subdir.name:
             continue
-        ensure_private_dir(subdir)
-        records = []
-        for filename in ('registration.json', 'intent.json', 'receipt.json'):
-            path = subdir / filename
-            if path.exists():
-                data, _ = read_private_json(path)
-                records.append((filename, data))
-        if not records:
-            continue
-        anchor_name, anchor = records[0]
-        host = anchor.get('host')
-        stack = anchor.get('stack')
-        checkout = anchor.get('checkout')
-        project_name = anchor.get('project_name')
-        require(isinstance(host, str) and IDENTIFIER_RE.fullmatch(host)
-                and isinstance(stack, str) and IDENTIFIER_RE.fullmatch(stack)
-                and subdir.name == f'{host}__{stack}',
-                f'persisted state directory {subdir.name} has mismatched host/stack in {anchor_name}')
-        require(isinstance(checkout, str) and checkout.strip(),
-                f'persisted {anchor_name} missing checkout in {subdir.name}')
-        canonical_checkout = str(Path(checkout).expanduser().resolve())
-        for filename, rec in records[1:]:
-            require(rec.get('host') == host and rec.get('stack') == stack
-                    and isinstance(rec.get('checkout'), str)
-                    and str(Path(rec['checkout']).expanduser().resolve()) == canonical_checkout
-                    and rec.get('project_name') == project_name,
-                    f'inconsistent persisted {filename} vs {anchor_name} in {subdir.name}')
-        persisted.append({
-            'host': host,
-            'stack': stack,
-            'checkout': canonical_checkout,
-            'project_name': project_name,
-        })
+        if subdir.name in target_set:
+            rec = _read_persisted_subdir(subdir)
+        else:
+            try:
+                rec = _read_persisted_subdir(subdir)
+            except (ValueError, OSError, KeyError, TypeError) as error:
+                print(f'Warning: ignoring unrelated malformed state directory {subdir.name}: {error}',
+                      file=sys.stderr)
+                continue
+        if rec is not None:
+            persisted.append(rec)
     return persisted
 
 
 def _validate_against_persisted_registry(entries):
-    persisted = _persisted_registry_entries()
+    target_dirs = {f"{e['host']}__{e['stack']}" for e in entries}
+    persisted = _persisted_registry_entries(target_dirs)
     if not persisted:
         return
     by_key = {(e['host'], e['stack']): e for e in entries}
@@ -841,6 +857,8 @@ def deploy(data, reconcile_only=False):
     for key in FORBIDDEN_DEPLOY_OVERRIDES:
         require(key not in data, f'per-call override is not permitted: {key}')
     checkout = data.get('checkout') or data.get('repo')
+    # Resolve once before creating/acquiring registry_lock so unregistered or
+    # non-Compose checkouts reject without creating state directories.
     entry = resolve_stack(
         checkout,
         host=data.get('host'),
@@ -861,17 +879,7 @@ def deploy(data, reconcile_only=False):
     approved_target = data.get('approved_target') or target_arg
 
     with registry_lock(timeout_s=lock_timeout_s):
-        entry = resolve_stack(
-            checkout,
-            host=data.get('host'),
-            stack=data.get('stack'),
-            config_path=data.get('config_path'),
-            check_bins=True,
-        )
-        require(entry is not None, 'checkout is not registered for coordinated deploy')
-        require(entry['compose_file'] is not None and entry['project_name'] is not None,
-                'registered stack requires compose_file and project_name; '
-                'generic non-Compose deploy adapter is outside this Compose pilot')
+        _validate_against_persisted_registry([entry])
         _record_registration(entry)
 
     with host_lock(entry['host'], entry['stack'], timeout_s=lock_timeout_s) as state_dir:
