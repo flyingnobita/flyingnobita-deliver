@@ -160,8 +160,8 @@ code-only. A `live-deploy` run adds:
   `receipt.json` under `$XDG_STATE_HOME/flyingnobita-deliver/deploy/<host>__<stack>/`,
   re-inspects live container IDs, image IDs, `State.Running`, Compose labels, and
   checkout `HEAD` under lock, and re-validates the receipt's recorded passing
-  service probe results (written during `deliver-deploy.py deploy` rollout,
-  reuse, or recovery without re-executing live probes at closure),
+  service probe results (written during `deliver-deploy.py deploy` rollout or
+  recovery and preserved on reuse, without re-executing live probes at closure),
   rejects missing/interrupted (`intent.json`)/partial/foreign/drifted receipts
   and caller service downgrades, and for batched rollouts
   (`receipt.actual_source != deploy.target.commit`) requires matching
