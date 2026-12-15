@@ -75,7 +75,16 @@ copies in the group's cited tests for the `before` phase, runs the command
 there, and writes the receipt from the exit status it observed into the
 private run directory. A run created with `receipt_contract` 1 accepts only
 receipts that command recorded; never write a receipt by hand, because its
-exit status is a claim nobody observed. The runtime refuses a behavioral or
+exit status is a claim nobody observed.
+
+The temporary worktree has no installed dependencies and sits under the system temp
+directory, which can be a different filesystem from the package store. An offline
+install can then fail before the test starts (pnpm 12.28: `ERR_PNPM_NO_OFFLINE_TARBALL`),
+and a `before` receipt still records that nonzero exit as a red. Receipts cannot be
+replaced within an attempt, so rehearse the install and the test command in a disposable
+worktree under the temp directory first, and allow the install to use the network.
+
+The runtime refuses a behavioral or
 bootstrap group that passes on the base, and any group that fails at the tip.
 It cannot tell an assertion failure from another error, so read the receipt's
 `failure_excerpt` (up to 12 error lines from a failing run, 200 characters each,

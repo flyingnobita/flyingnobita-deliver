@@ -61,6 +61,10 @@ A driver is an absolute executable and must follow this protocol:
   payload is simply not checked.
 - `deliver-qa-process.py` appends `--qa-marker=<nonce>` to the live command line; accept
   and ignore it, and do not re-exec without preserving the arguments.
+- In live mode write nothing to stdout: the driver inherits the wrapper's stdout, which
+  carries its JSON result, so one printed line fails the launch with `the owned-child
+  wrapper output is not JSON`. Send output to stderr, for example with `exec 1>&2` at the
+  start of live mode. Preflight does not catch this.
 - Write working files only inside `$DELIVER_QA_SCRATCH` (plus the report at
   `$DELIVER_QA_REPORT`), prefix every created resource with the owner prefix, and remove it
   before exiting. Do not rewrite the driver or a declared payload while preflighting.
