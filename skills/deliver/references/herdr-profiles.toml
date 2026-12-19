@@ -7,7 +7,7 @@
 # references/opencode-launch.md and adapters/herdr.md for the launch contract.
 [planner]
 harness = "agy"
-model = "gemini-4-hydrogen-high"
+model = "gemini-helium-high"
 effort = "high"
 mode = "dangerously-skip-permissions"
 

@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-19, 2026 - 08:25 PM +08 - Run the Herdr planner by default on agy's `gemini-helium-high` at high effort, replacing `gemini-4-hydrogen-high`.
+
 - Dec-15, 2026 - 01:20 PM +08 - Document that live QA drivers must keep stdout empty (DLV-64 #78), and that receipt commands need an install that works from the system temp directory.
 
 - Dec-14, 2026 - 07:25 PM +08 - Isolate unrelated malformed/wrong-mode stack state dirs in `_persisted_registry_entries()` (#86), remove redundant in-lock `resolve_stack()` in `deploy()` (#87), document and test recorded-probe closure validation (#85), and deduplicate `qa-guard`/`qa-process` runs in `.github/workflows/tests.yml` (#88).
