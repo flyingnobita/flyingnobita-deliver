@@ -129,8 +129,8 @@ for implementation; choosing to log a proposal is not that approval.
 8. Write this retro's ledger entry, with every candidate `proposed`. Done when
    the entry exists and the user has the candidate list.
 
-9. End the retro with one offer to store its remaining TODOs in the project's
-   chosen tracker. Name the destination and concrete candidate IDs/titles;
+9. End the retro with one offer to store and triage its remaining TODOs in the
+   project's chosen tracker. Name the destination and concrete candidate IDs/titles;
    offer all, selected IDs, or none. Include already accepted but unfinished
    work, and exclude completed, declined and duplicate items. If no TODOs
    remain, state that instead of offering empty work. If the destination is
@@ -138,16 +138,33 @@ for implementation; choosing to log a proposal is not that approval.
    The user may answer later. Until then keep the candidates in the ledger
    without writing external tracker entries or assuming consent from silence.
 
-   On acceptance, use the shared [outstanding-work procedure](../deliver/references/outstanding.md):
-   search for existing work, create/update the selected entries, read them back
-   and return their links. Record each candidate's `tracker_refs` in the ledger.
-   Logging proposed candidates keeps them `proposed`; implementation approval
-   remains separate. If a write fails, retain the TODOs in the ledger and name
-   the unsaved items. Done when the offer is presented and its pending,
-   declined or verified-saved outcome is explicit.
+   On acceptance, triage the selected TODOs in the same pass using the shared
+   [outstanding-work procedure](../deliver/references/outstanding.md) and the
+   destination's issue and label rules:
 
-When the user picks candidates, update their ledger status. Implement picked
-candidates in the delivery repository under `skills/` or `tests/`,
+   - Search for existing work and check each candidate against current evidence
+     before writing. Reuse a matching entry and preserve any existing assignment
+     or workflow progress.
+   - For actionable work, write a brief with the current behavior, desired
+     outcome, scope, dependencies and observable acceptance criteria. Apply the
+     destination's ready state for the role that can do the work, with its type,
+     status, priority and size where required. Use its information-needed state
+     when a material fact or decision is missing and record the specific next
+     action. When the tracker has no such labels, record readiness in the entry.
+   - Create new entries with the triaged labels where supported. Read back the
+     entry and its triage state, verify any required board mirror, and report the
+     links and outcomes. Record each candidate's `tracker_refs` in the ledger.
+     If a write or mirror check fails, retain the candidate in the ledger and
+     report the exact unfinished step.
+
+   The filing choice authorizes tracker triage, including a ready label.
+   Proposed candidates stay `proposed` in the ledger until the user approves
+   implementation. Done when the offer's pending, declined or verified-saved
+   outcome is explicit and each saved entry has a verified triage outcome or a
+   named verification gap.
+
+When the user approves candidates for implementation, update their ledger status.
+Implement those candidates in the delivery repository under `skills/` or `tests/`,
 or the delivered repo for project rules, with a CHANGELOG entry, commit
 following repository commit rules (or a configured custom commit skill),
 and record the commit in the ledger. Publication is a separate request.
