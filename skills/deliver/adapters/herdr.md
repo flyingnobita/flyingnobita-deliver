@@ -342,6 +342,15 @@ exact path: the main repo or a parent path does not cover a worktree. A later
 from `deliver-runtime profiles` with the worktree bound, record `native-flag`
 for that exact checkout with the applied flag as evidence, then dispatch.
 
+The flag, not the mode, clears trust. agy 1.6.1 on 2026-12-20 showed `Do you
+trust the contents of this project?` for `--mode plan` alone in a fresh
+worktree and no dialog with `--mode plan` plus the bound `--settings`. The
+default planner therefore runs `mode = "plan"`: a Claude Code orchestrator in
+auto mode refuses to launch a worker with `--dangerously-skip-permissions`
+(observed twice on 2026-12-20). The plan-mode planner still read files, ran
+`ls` and wrote its plan and report outside the checkout without an approval
+prompt.
+
 omp and OpenCode have no verified trust mechanism in the current
 evidence. Stop for the user at that exact pane, record `operator-accepted` with
 the observed post-acceptance state, then dispatch. `herdr worktree create

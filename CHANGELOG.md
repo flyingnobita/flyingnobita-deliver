@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-20, 2026 - 01:06 AM +08 - Run the Herdr planner in agy's read-only plan mode by default, so a Claude Code orchestrator in auto mode can start it; the worktree trust flag still prevents the trust dialog.
+
 - Dec-19, 2026 - 08:25 PM +08 - Run the Herdr planner by default on agy's `gemini-helium-high` at high effort, replacing `gemini-4-hydrogen-high`.
 
 - Dec-15, 2026 - 01:20 PM +08 - Document that live QA drivers must keep stdout empty (DLV-64 #78), and that receipt commands need an install that works from the system temp directory.

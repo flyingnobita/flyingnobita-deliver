@@ -9,7 +9,7 @@
 harness = "agy"
 model = "gemini-helium-high"
 effort = "high"
-mode = "dangerously-skip-permissions"
+mode = "plan"
 
 [implementer]
 harness = "pi"
