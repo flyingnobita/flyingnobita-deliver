@@ -486,6 +486,18 @@ class RuntimeTests(unittest.TestCase):
                                            'opencode_sessions': {'planner': binding}}, ok=False)
             self.assertIn('OpenCode session binding has no matching OpenCode role', error)
 
+    def test_herdr_default_planner_is_read_only_and_trusted_by_flag(self):
+        # Claude Code auto mode refuses to launch a worker with --dangerously-skip-permissions.
+        defaults = tomllib.loads((SCRIPT.parents[1] / 'references/herdr-profiles.toml').read_text())
+        with tempfile.TemporaryDirectory() as worktree:
+            worktree = str(Path(worktree).resolve())
+            planner = self.call('profiles', {'defaults': defaults,
+                                             'agy_worktrees': {'planner': worktree}})['planner']
+        self.assertEqual(planner['profile']['mode'], 'plan')
+        self.assertNotIn('--dangerously-skip-permissions', planner['argv'])
+        self.assertEqual(planner['argv'][-2:],
+                         ['--settings', json.dumps({'trustedWorkspaces': [worktree]}, separators=(',', ':'))])
+
     def test_herdr_project_roles_read_host_tables_and_warn_on_legacy_layout(self):
         defaults = tomllib.loads((SCRIPT.parents[1] / 'references/herdr-profiles.toml').read_text())
         overrides = {'planner': {'effort': 'xhigh'},

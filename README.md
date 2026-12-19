@@ -157,7 +157,7 @@ Other harnesses may require additional integration work.
 
 Each role except the orchestrator gets its own profile. These are the Orca
 defaults. Herdr uses the same Pi profiles and runs its planner through `agy` on
-`gemini-helium-high`.
+`gemini-helium-high` in read-only plan mode.
 
 | Role        | Harness       | Model                                        | Effort |
 | ----------- | ------------- | -------------------------------------------- | ------ |
