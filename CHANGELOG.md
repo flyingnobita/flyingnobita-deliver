@@ -1,5 +1,7 @@
 # Changes
 
+- Dec-30, 2026 - 08:24 PM +08 - Record how Orca removes worktrees with submodules, checked on 1.4.326 with and without `--force`, and fix the "Questions and notes" links in the Orca, Paseo and Herdr adapters.
+
 - Dec-30, 2026 - 07:44 PM +08 - Merge only when every CI check reports passed or skipped, because `gh pr checks` exits 0 for a cancelled job, and document the checks that allow a forced removal of a worktree containing submodules.
 
 - Dec-20, 2026 - 01:06 AM +08 - Run the Herdr planner in agy's read-only plan mode by default, so a Claude Code orchestrator in auto mode can start it; the worktree trust flag still prevents the trust dialog.
