@@ -63,7 +63,7 @@ publishing, the exact destination merged commit at the `ship` checkpoint,
 `deploy-approve` on the user's authorization, `deploy-verify` for that target,
 and `tracker-close` before the tracker write with its read-back afterwards
 ([stage gates](../references/run-record.md#stage-gates)). `orca-report` applies
-the same [questions and notes](../references/pipeline.md#worker-questions-and-notes)
+the same [questions and notes](../references/pipeline.md#questions-and-notes)
 contract as a native report.
 
 State defaults to `~/.local/state/flyingnobita-deliver/<run_id>/run.json`.
@@ -110,7 +110,7 @@ arguments or properly quoted argv; do not interpolate task text as shell code.
 | Answer question | `orchestration reply --id <message-id> --body <answer> --json`, only when the approved plan or a user decision supplies the answer. Resume pending asks by message ID after timeout. |
 | Settle resource | After accepted completion, immediately reuse, explicitly user-requested retain, or `worker-release --dispatch <id>`. Native settlement is separate from the delivery gate. Preserve the worktree for verification even when the worker is released. |
 | Notify | Report the exact task/worker and needed decision in this conversation. Use an available native notification or guarded `notify-send`/macOS notification; no private-message service is implied. |
-| Remove workspace | After verified landing, fresh ownership and clean-tree checks, journal and call `worktree rm --worktree id:<full-id> --json`, without force, except for [worktrees with submodules](../references/ship.md#worktrees-with-submodules). It removes the checkout and its registration but keeps the branch: delete it with `git branch -d`. Preserve user-owned, reused or ambiguous workspaces. |
+| Remove workspace | After verified landing, fresh ownership and clean-tree checks, journal and call `worktree rm --worktree id:<full-id> --json`, without force. Orca removes a clean worktree with submodules this way and refuses one holding unpublished or untracked submodule work (Orca 1.4.326, 2026-12-30); only on that refusal follow [worktrees with submodules](../references/ship.md#worktrees-with-submodules). It removes the checkout and its registration but keeps the branch: delete it with `git branch -d`. Preserve user-owned, reused or ambiguous workspaces. |
 
 Each Task brief names target, change, constraints, ownership and observable
 acceptance; points to the approved artifacts and relevant role instructions;
