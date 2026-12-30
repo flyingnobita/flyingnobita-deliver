@@ -54,14 +54,42 @@ The repo's `AGENTS.md` merge rule or explicit session approval authorizes mergin
 
 1. Push the branch and verify the remote branch ref equals the local `HEAD`.
 2. Open the PR against the default branch.
-3. For `pr`, or when merge authority is absent, report the PR and verified head and retain the workspace. Otherwise, if authorized to merge, wait for any required status checks; a failure goes back through the pipeline as a red-green fix.
+3. For `pr`, or when merge authority is absent, report the PR and verified head and retain the workspace. Otherwise, if authorized to merge, wait until every check on the verified head has settled, then merge only when this prints `true`:
+
+   ```sh
+   gh pr checks <n> -R <owner>/<repo> --json name,bucket \
+     --jq 'length > 0 and all(.[]; .bucket == "pass" or .bucket == "skipping")'
+   ```
+
+   Judge by the buckets, never the exit code: `gh pr checks`, with or without `--watch`, exits 0 when a job was cancelled (gh 2.108.0, 2026-12-30). `false` with a `pending` bucket means keep waiting. A `cancel` bucket is a check that never finished: rerun it with `gh run rerun <run-id> --failed`. A `fail` goes back through the pipeline as a red-green fix. A repo without CI prints no result: use the fallback recorded in the plan ([ci.md](ci.md)).
 4. Run `gh pr merge <n> --squash --delete-branch=false` and record the merged commit on the remote default branch. GitHub CLI can prompt about branch deletion when the flag is omitted. After a merge with `--delete-branch` on 2026-11-14, the local branch and linked worktree were gone before Herdr could clean up its workspace. Use the host adapter to remove the worktree while its registration and checkout are intact. [Observed incident](https://github.com/flyingnobita/flyingnobita-deliver/issues/35)
 5. Fast-forward the local default branch and verify it equals the merged commit on the remote. Use `git diff --quiet <branch> <default>` to confirm the local work branch and the default branch have identical trees. Tree equality is the landing check for a squash merge. A differing tree stops cleanup.
-6. Remove the created workspace through the host adapter and verify it is gone (`git worktree list` shows no path for it and the adapter reports the removal). A reused workspace is your own: keep it and its branch, and name both in the final report for the user to archive.
+6. Remove the created workspace through the host adapter and verify it is gone (`git worktree list` shows no path for it and the adapter reports the removal). A reused workspace is your own: keep it and its branch, and name both in the final report for the user to archive. If removal is refused because the worktree contains submodules, follow [Worktrees with submodules](#worktrees-with-submodules).
 7. Delete the remote work branch of a created workspace only after step 6 confirmed the workspace is gone. First confirm the remote ref still equals the PR head verified at merge (`git ls-remote --heads <remote> refs/heads/<branch>`); a differing commit is a blocker. If the ref is already absent, skip the deletion. Otherwise delete with `git push <remote> --delete <branch>`, which preserves the local work branch and its checkout, then prove absence with `git ls-remote --exit-code --heads <remote> refs/heads/<branch>`: exit 2 is the proof, exit 0 or any other non-zero (a transport failure) is a blocker to report.
 8. Recheck `git diff --quiet <branch> <default>` immediately before deleting the local work branch with `git branch -D <branch>`; a differing tree blocks. `-d` refuses a branch squash-merged without ancestry.
 
 Done when the local default branch equals the remote merged commit and, for a created workspace, no workspace or work branch remains locally or on the remote; a reused workspace and its branch are kept and named instead.
+
+### Worktrees with submodules
+
+Git refuses to remove a worktree holding an initialised submodule, even a clean
+one, with `working trees containing submodules cannot be moved or removed`. Force
+is allowed for this refusal only. It also deletes the worktree's private
+submodule repositories, including their stashes and unpublished commits, so
+first run both in that worktree:
+
+```sh
+git status --porcelain --ignored
+git submodule foreach --recursive \
+  'git status --porcelain --ignored; git stash list; git log --oneline HEAD --branches --not --remotes'
+```
+
+Proceed when the first prints nothing but ignored files the run created, and the
+second prints only `Entering` lines. Any other line is unpublished work: keep the
+worktree and report it. Then journal the removal and repeat the adapter's remove
+command for that one worktree with `--force`, and verify it is gone as in step 6.
+Where the adapter has no force option, keep the worktree and name it in the
+report.
 
 ## Live deploy
 
